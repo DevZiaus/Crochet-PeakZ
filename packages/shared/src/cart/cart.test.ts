@@ -143,6 +143,67 @@ describe("cart Zod schemas", () => {
       cartMergeBodySchema.safeParse({ guestCartId: "bad", lines: [] }).success,
     ).toBe(false);
   });
+
+  it("rejects duplicate variantIds and more than 20 lines in merge payloads (AC-5, AC-11, AC-16)", () => {
+    const duplicateResult = cartMergeBodySchema.safeParse({
+      guestCartId: GUEST_CART_ID,
+      lines: [
+        { productId: PRODUCT_ID_V7, variantId: VARIANT_ID_V4, quantity: 1 },
+        { productId: PRODUCT_ID_V7, variantId: VARIANT_ID_V4, quantity: 2 },
+      ],
+    });
+    expect(duplicateResult.success).toBe(false);
+
+    const overflowLines = Array.from({ length: 21 }, (_, idx) => ({
+      productId: PRODUCT_ID_V7,
+      variantId: `550e8400-e29b-41d4-a716-4466554400${String(idx).padStart(2, "0")}`,
+      quantity: 1,
+    }));
+    expect(
+      cartMergeBodySchema.safeParse({
+        guestCartId: GUEST_CART_ID,
+        lines: overflowLines,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects missing lines, invalid addedAt, and non integer or negative quantities in quote payloads (AC-16)", () => {
+    expect(cartQuoteBodySchema.safeParse({}).success).toBe(false);
+    expect(
+      cartQuoteBodySchema.safeParse({
+        lines: [
+          {
+            productId: PRODUCT_ID_V7,
+            variantId: VARIANT_ID_V4,
+            quantity: 1,
+            addedAt: "not-an-iso-datetime",
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      cartQuoteBodySchema.safeParse({
+        lines: [
+          {
+            productId: PRODUCT_ID_V7,
+            variantId: VARIANT_ID_V4,
+            quantity: -1,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      cartQuoteBodySchema.safeParse({
+        lines: [
+          {
+            productId: PRODUCT_ID_V7,
+            variantId: VARIANT_ID_V4,
+            quantity: 1.5,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe("cart subtotal calculation", () => {
@@ -196,5 +257,22 @@ describe("cart subtotal calculation", () => {
 
     expect(calculateCartSubtotal(lines, Currency.BDT)).toBe(2000);
     expect(calculateCartSubtotal(lines, Currency.USD)).toBe(20);
+  });
+
+  it("returns 0 for empty lines and skips OK lines whose active currency price is null (AC-7, AC-8)", () => {
+    expect(calculateCartSubtotal([], Currency.BDT)).toBe(0);
+    expect(calculateCartSubtotal([], Currency.USD)).toBe(0);
+
+    const lines = [
+      makeLine({
+        unitPriceBdt: 1500,
+        unitPriceUsd: null,
+        quantity: 2,
+        status: "OK",
+      }),
+    ];
+
+    expect(calculateCartSubtotal(lines, Currency.BDT)).toBe(3000);
+    expect(calculateCartSubtotal(lines, Currency.USD)).toBe(0);
   });
 });

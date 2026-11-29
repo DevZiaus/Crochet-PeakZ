@@ -261,6 +261,28 @@ describe("resolveLine", () => {
     expect(missingProduct.variantLabel).toBeNull();
     expect(missingProduct.unitPriceBdt).toBeNull();
   });
+
+  it("flags soft deleted products and unsupported product types as UNAVAILABLE with maxQuantity 0 (AC-2, AC-7)", () => {
+    const softDeletedLookup = makeLookup(
+      [makeProduct({ deletedAt: NOW })],
+      [makeVariant()],
+    );
+    const softDeleted = resolveLine(
+      { productId: "prod-1", variantId: "var-1", quantity: 1, addedAt: NOW },
+      softDeletedLookup,
+    );
+    expect(softDeleted.status).toBe("UNAVAILABLE");
+    expect(softDeleted.maxQuantity).toBe(0);
+
+    for (const productType of ["DIGITAL", "PRE_ORDER", "CUSTOM"] as const) {
+      const unsupported = resolveLine(
+        { productId: "prod-1", variantId: "var-1", quantity: 1, addedAt: NOW },
+        makeLookup([makeProduct({ productType })], [makeVariant()]),
+      );
+      expect(unsupported.status).toBe("UNAVAILABLE");
+      expect(unsupported.maxQuantity).toBe(0);
+    }
+  });
 });
 
 describe("applyAdd and applySetQuantity", () => {
@@ -335,6 +357,67 @@ describe("applyAdd and applySetQuantity", () => {
     );
     expect(second.outcome).toBe("AT_LIMIT");
     expect(second.changed).toBe(false);
+  });
+
+  it("handles ONE_OF_A_KIND, unsupported product types, and the 10 unit STANDARD cap in applyAdd (AC-1, AC-2, AC-5, AC-6)", () => {
+    const ooakLookup = makeLookup(
+      [makeProduct({ productType: "ONE_OF_A_KIND" })],
+      [makeVariant({ stockQuantity: 4 })],
+    );
+    const firstOoak = applyAdd(
+      [],
+      { productId: "prod-1", variantId: "var-1" },
+      ooakLookup,
+      NOW,
+    );
+    expect(firstOoak.outcome).toBe("ADDED");
+    expect(firstOoak.changed).toBe(true);
+    expect(firstOoak.mutatedLine?.quantity).toBe(1);
+
+    const secondOoak = applyAdd(
+      firstOoak.nextLines,
+      { productId: "prod-1", variantId: "var-1" },
+      ooakLookup,
+      NOW,
+    );
+    expect(secondOoak.outcome).toBe("AT_LIMIT");
+    expect(secondOoak.changed).toBe(false);
+
+    for (const productType of ["DIGITAL", "PRE_ORDER", "CUSTOM"] as const) {
+      const unsupportedAdd = applyAdd(
+        [],
+        { productId: "prod-1", variantId: "var-1" },
+        makeLookup(
+          [makeProduct({ productType })],
+          [makeVariant({ stockQuantity: 5 })],
+        ),
+        NOW,
+      );
+      expect(unsupportedAdd.outcome).toBe("UNAVAILABLE");
+      expect(unsupportedAdd.changed).toBe(false);
+    }
+
+    const highStockLookup = makeLookup(
+      [makeProduct({ productType: "STANDARD" })],
+      [makeVariant({ stockQuantity: 15 })],
+    );
+    const ninthToTenth = applyAdd(
+      [{ productId: "prod-1", variantId: "var-1", quantity: 9, addedAt: NOW }],
+      { productId: "prod-1", variantId: "var-1" },
+      highStockLookup,
+      NOW,
+    );
+    expect(ninthToTenth.outcome).toBe("ADDED");
+    expect(ninthToTenth.mutatedLine?.quantity).toBe(10);
+
+    const eleventh = applyAdd(
+      ninthToTenth.nextLines,
+      { productId: "prod-1", variantId: "var-1" },
+      highStockLookup,
+      NOW,
+    );
+    expect(eleventh.outcome).toBe("AT_LIMIT");
+    expect(eleventh.changed).toBe(false);
   });
 
   it("handles NOT_FOUND, UNAVAILABLE, LOWERED, and OK in applySetQuantity", () => {
@@ -499,5 +582,167 @@ describe("mergeLines", () => {
         },
       ]),
     );
+  });
+
+  it("distinguishes CAPPED from LOWERED and lowers untouched account lines while keeping dead account lines intact (AC-5, AC-7, AC-11)", () => {
+    const products: CartProductSnapshot[] = [
+      makeProduct({ id: "prod-1", title: "Cotton Hat" }),
+      makeProduct({
+        id: "prod-ooak",
+        title: "Unique Shawl",
+        productType: "ONE_OF_A_KIND",
+      }),
+    ];
+    const variants: CartVariantSnapshot[] = [
+      makeVariant({ id: "var-high", productId: "prod-1", stockQuantity: 25 }),
+      makeVariant({ id: "var-ooak", productId: "prod-ooak", stockQuantity: 3 }),
+      makeVariant({ id: "var-drop", productId: "prod-1", stockQuantity: 2 }),
+      makeVariant({ id: "var-oos", productId: "prod-1", stockQuantity: 0 }),
+    ];
+
+    const result = mergeLines(
+      [
+        {
+          productId: "prod-1",
+          variantId: "var-high",
+          quantity: 7,
+          addedAt: NOW,
+        },
+        {
+          productId: "prod-ooak",
+          variantId: "var-ooak",
+          quantity: 1,
+          addedAt: NOW,
+        },
+        {
+          productId: "prod-1",
+          variantId: "var-drop",
+          quantity: 4,
+          addedAt: NOW,
+        },
+        {
+          productId: "prod-1",
+          variantId: "var-oos",
+          quantity: 2,
+          addedAt: NOW,
+        },
+      ],
+      [
+        // 7 + 5 = 12 with stock 25 -> CAPPED at 10
+        {
+          productId: "prod-1",
+          variantId: "var-high",
+          quantity: 5,
+          addedAt: NOW,
+        },
+        // 1 + 1 = 2 on ONE_OF_A_KIND with stock 3 -> CAPPED at 1
+        {
+          productId: "prod-ooak",
+          variantId: "var-ooak",
+          quantity: 1,
+          addedAt: NOW,
+        },
+      ],
+      makeLookup(products, variants),
+      NOW,
+    );
+
+    expect(
+      result.nextLines.find((l) => l.variantId === "var-high")?.quantity,
+    ).toBe(10);
+    expect(
+      result.nextLines.find((l) => l.variantId === "var-ooak")?.quantity,
+    ).toBe(1);
+    expect(
+      result.nextLines.find((l) => l.variantId === "var-drop")?.quantity,
+    ).toBe(2);
+    // Untouched 0-stock existing account line stays in the cart so shopper can remove it
+    expect(
+      result.nextLines.find((l) => l.variantId === "var-oos")?.quantity,
+    ).toBe(2);
+
+    expect(result.adjustments).toEqual(
+      expect.arrayContaining([
+        {
+          variantId: "var-high",
+          title: "Cotton Hat",
+          kind: "CAPPED",
+          quantity: 10,
+        },
+        {
+          variantId: "var-ooak",
+          title: "Unique Shawl",
+          kind: "CAPPED",
+          quantity: 1,
+        },
+        {
+          variantId: "var-drop",
+          title: "Cotton Hat",
+          kind: "LOWERED",
+          quantity: 2,
+        },
+      ]),
+    );
+  });
+
+  it("does not emit removal adjustments when a visitor line matches a kept dead account line (AC-7, AC-11)", () => {
+    const products: CartProductSnapshot[] = [
+      makeProduct({ id: "prod-1", title: "Cotton Hat" }),
+      makeProduct({
+        id: "prod-inactive",
+        title: "Archived Beanie",
+        isActive: false,
+      }),
+    ];
+    const variants: CartVariantSnapshot[] = [
+      makeVariant({ id: "var-oos", productId: "prod-1", stockQuantity: 0 }),
+      makeVariant({
+        id: "var-inactive",
+        productId: "prod-inactive",
+        stockQuantity: 4,
+      }),
+    ];
+
+    const result = mergeLines(
+      [
+        {
+          productId: "prod-1",
+          variantId: "var-oos",
+          quantity: 2,
+          addedAt: NOW,
+        },
+        {
+          productId: "prod-inactive",
+          variantId: "var-inactive",
+          quantity: 1,
+          addedAt: NOW,
+        },
+      ],
+      [
+        {
+          productId: "prod-1",
+          variantId: "var-oos",
+          quantity: 1,
+          addedAt: NOW,
+        },
+        {
+          productId: "prod-inactive",
+          variantId: "var-inactive",
+          quantity: 1,
+          addedAt: NOW,
+        },
+      ],
+      makeLookup(products, variants),
+      NOW,
+    );
+
+    expect(
+      result.nextLines.find((line) => line.variantId === "var-oos")?.quantity,
+    ).toBe(2);
+    expect(
+      result.nextLines.find((line) => line.variantId === "var-inactive")
+        ?.quantity,
+    ).toBe(1);
+    expect(result.adjustments).toEqual([]);
   });
 });

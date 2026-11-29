@@ -163,4 +163,97 @@ describe("useGuestCartStore", () => {
 
     expect(useGuestCartStore.getState().lines).toHaveLength(1);
   });
+
+  it("orders new lines newest first, keeps addedAt on increment, caps at 10, clamps setLineQuantity, and skips no op lowering (AC-4, AC-5, AC-7, AC-9)", () => {
+    const store = useGuestCartStore.getState();
+    store.addOrIncrementLine(
+      PRODUCT_ID,
+      VARIANT_ID_1,
+      "2026-11-27T09:00:00.000Z",
+    );
+    store.addOrIncrementLine(
+      PRODUCT_ID,
+      VARIANT_ID_2,
+      "2026-11-27T09:05:00.000Z",
+    );
+    // Incrementing V1 must NOT reorder V2 below V1 or overwrite addedAt.
+    store.addOrIncrementLine(
+      PRODUCT_ID,
+      VARIANT_ID_1,
+      "2026-11-27T09:10:00.000Z",
+    );
+
+    expect(
+      useGuestCartStore
+        .getState()
+        .lines.map((l) => [l.variantId, l.quantity, l.addedAt]),
+    ).toEqual([
+      [VARIANT_ID_2, 1, "2026-11-27T09:05:00.000Z"],
+      [VARIANT_ID_1, 2, "2026-11-27T09:00:00.000Z"],
+    ]);
+
+    store.setLineQuantity(VARIANT_ID_1, 25);
+    expect(
+      useGuestCartStore
+        .getState()
+        .lines.find((l) => l.variantId === VARIANT_ID_1)?.quantity,
+    ).toBe(10);
+
+    // At 10, addOrIncrementLine leaves quantity capped at 10.
+    store.addOrIncrementLine(PRODUCT_ID, VARIANT_ID_1);
+    expect(
+      useGuestCartStore
+        .getState()
+        .lines.find((l) => l.variantId === VARIANT_ID_1)?.quantity,
+    ).toBe(10);
+
+    // Non-lowering quote update leaves updatedAt untouched.
+    useGuestCartStore.setState({ updatedAt: "2026-11-27T09:00:00.000Z" });
+    store.applyQuoteLowering({});
+    store.applyQuoteLowering({ [VARIANT_ID_1]: 10 });
+    expect(useGuestCartStore.getState().updatedAt).toBe(
+      "2026-11-27T09:00:00.000Z",
+    );
+
+    store.removeLine(VARIANT_ID_2);
+    expect(useGuestCartStore.getState().lines.map((l) => l.variantId)).toEqual([
+      VARIANT_ID_1,
+    ]);
+  });
+
+  it("resets persisted lines whose addedAt fails the strict ISO offset wire contract (AC-9, AC-16)", () => {
+    for (const badAddedAt of ["2026-11-27T10:00:00", "Nov 27, 2026"]) {
+      const originalId = "550e8400-e29b-41d4-a716-446655440098";
+      window.localStorage.setItem(
+        GUEST_CART_STORAGE_KEY,
+        JSON.stringify({
+          version: GUEST_CART_VERSION,
+          state: {
+            guestCartId: originalId,
+            updatedAt: new Date().toISOString(),
+            lines: [
+              {
+                productId: PRODUCT_ID,
+                variantId: VARIANT_ID_1,
+                quantity: 1,
+                addedAt: badAddedAt,
+              },
+            ],
+          },
+        }),
+      );
+
+      void useGuestCartStore.persist.rehydrate();
+
+      expect(useGuestCartStore.getState().lines).toEqual([]);
+      expect(useGuestCartStore.getState().guestCartId).not.toBe(originalId);
+
+      const rawAfter = window.localStorage.getItem(GUEST_CART_STORAGE_KEY);
+      expect(rawAfter).not.toBeNull();
+      const persisted = JSON.parse(rawAfter ?? "{}") as {
+        state: { lines: unknown[] };
+      };
+      expect(persisted.state.lines).toEqual([]);
+    }
+  });
 });

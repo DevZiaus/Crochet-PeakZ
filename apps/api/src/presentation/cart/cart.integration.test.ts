@@ -502,6 +502,238 @@ describeWithDatabase("Account cart API + PostgreSQL integration", () => {
     currentNow = new Date("2026-11-27T12:00:00.000Z");
   });
 
+  it("enforces CART_FULL, ONE_OF_A_KIND AT_LIMIT, UNAVAILABLE add outcomes, and unchanged 409 row in PostgreSQL (AC-1, AC-2, AC-5, AC-6, AC-7)", async () => {
+    currentNow = new Date("2026-11-27T12:00:00.000Z");
+    const { user, accessToken } = await createTestUser();
+
+    const fullProduct = await createTestProduct({
+      title: "Rainbow Yarn Pack",
+      variants: Array.from({ length: 21 }, (_, idx) => ({
+        colorName: `Shade ${String(idx + 1)}`,
+        stockQuantity: 4,
+      })),
+    });
+    const ooakProduct = await createTestProduct({
+      title: "Heirloom Shawl",
+      productType: "ONE_OF_A_KIND",
+      variants: [{ colorName: "Ivory", stockQuantity: 3 }],
+    });
+    const digitalProduct = await createTestProduct({
+      title: "Digital PDF Pattern",
+      productType: "DIGITAL",
+      variants: [{ colorName: "PDF", stockQuantity: 99 }],
+    });
+
+    const ooakVariant = ooakProduct.variants[0];
+    const digitalVariant = digitalProduct.variants[0];
+    const shadeVariants = fullProduct.variants;
+    if (!ooakVariant || !digitalVariant || shadeVariants.length < 21) {
+      throw new Error("test variants missing");
+    }
+
+    // DIGITAL add => UNAVAILABLE and zero rows inserted
+    const digitalRes = await fetch(`${baseUrl}/api/cart/items`, {
+      method: "POST",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify({
+        productId: digitalProduct.id,
+        variantId: digitalVariant.id,
+      }),
+    });
+    expect(digitalRes.status).toBe(200);
+    expect(((await digitalRes.json()) as { outcome: string }).outcome).toBe(
+      "UNAVAILABLE",
+    );
+
+    // ONE_OF_A_KIND first add => ADDED (qty 1), second add => AT_LIMIT even though stock=3
+    const ooakFirst = await fetch(`${baseUrl}/api/cart/items`, {
+      method: "POST",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify({
+        productId: ooakProduct.id,
+        variantId: ooakVariant.id,
+      }),
+    });
+    expect(((await ooakFirst.json()) as { outcome: string }).outcome).toBe(
+      "ADDED",
+    );
+
+    const ooakSecond = await fetch(`${baseUrl}/api/cart/items`, {
+      method: "POST",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify({
+        productId: ooakProduct.id,
+        variantId: ooakVariant.id,
+      }),
+    });
+    expect(((await ooakSecond.json()) as { outcome: string }).outcome).toBe(
+      "AT_LIMIT",
+    );
+
+    // Set quantity on Shade 1 to 2, drop its stock to 0, confirm 409 leaves persisted qty = 2
+    const shadeZero = shadeVariants[0];
+    if (!shadeZero) throw new Error("shadeZero missing");
+    await fetch(`${baseUrl}/api/cart/items`, {
+      method: "POST",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify({
+        productId: fullProduct.id,
+        variantId: shadeZero.id,
+      }),
+    });
+    await fetch(`${baseUrl}/api/cart/items/${shadeZero.id}`, {
+      method: "PATCH",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify({ quantity: 2 }),
+    });
+    await database.client.productVariant.update({
+      where: { id: shadeZero.id },
+      data: { stockQuantity: 0 },
+    });
+    const conflictPatch = await fetch(
+      `${baseUrl}/api/cart/items/${shadeZero.id}`,
+      {
+        method: "PATCH",
+        headers: authHeaders(accessToken),
+        body: JSON.stringify({ quantity: 3 }),
+      },
+    );
+    expect(conflictPatch.status).toBe(409);
+    const persistedShadeZero = await database.client.cartItem.findFirstOrThrow({
+      where: { cart: { userId: user.id }, variantId: shadeZero.id },
+    });
+    expect(persistedShadeZero.quantity).toBe(2);
+
+    // Fill remaining 18 slots (total 20 distinct variants: OOAK + shadeZero + 18 shades)
+    for (let i = 1; i <= 18; i += 1) {
+      const variant = shadeVariants[i];
+      if (!variant) throw new Error("variant missing");
+      const res = await fetch(`${baseUrl}/api/cart/items`, {
+        method: "POST",
+        headers: authHeaders(accessToken),
+        body: JSON.stringify({
+          productId: fullProduct.id,
+          variantId: variant.id,
+        }),
+      });
+      expect(((await res.json()) as { outcome: string }).outcome).toBe("ADDED");
+    }
+
+    // 21st distinct variant => CART_FULL and DB count remains 20
+    const overflowVariant = shadeVariants[19];
+    if (!overflowVariant) throw new Error("overflowVariant missing");
+    const fullRes = await fetch(`${baseUrl}/api/cart/items`, {
+      method: "POST",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify({
+        productId: fullProduct.id,
+        variantId: overflowVariant.id,
+      }),
+    });
+    expect(fullRes.status).toBe(200);
+    expect(((await fullRes.json()) as { outcome: string }).outcome).toBe(
+      "CART_FULL",
+    );
+    expect(
+      await database.client.cartItem.count({
+        where: { cart: { userId: user.id } },
+      }),
+    ).toBe(20);
+  });
+
+  it("lazily expires an idle cart before merge and drops overflow visitor lines with DROPPED_CART_FULL (AC-10, AC-11)", async () => {
+    currentNow = new Date("2026-11-27T12:00:00.000Z");
+    const { accessToken } = await createTestUser();
+
+    const product = await createTestProduct({
+      title: "Palette Yarn",
+      variants: Array.from({ length: 22 }, (_, idx) => ({
+        colorName: `Tone ${String(idx + 1)}`,
+        stockQuantity: 5,
+      })),
+    });
+
+    const staleVariant = product.variants[21];
+    if (!staleVariant) throw new Error("staleVariant missing");
+    await fetch(`${baseUrl}/api/cart/items`, {
+      method: "POST",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify({
+        productId: product.id,
+        variantId: staleVariant.id,
+      }),
+    });
+
+    // Advance 31 days: the stale item expires before merging 21 visitor items.
+    currentNow = new Date("2026-12-28T12:00:00.000Z");
+    const visitorVariants = product.variants.slice(0, 20);
+    const mergeRes = await fetch(`${baseUrl}/api/cart/merge`, {
+      method: "POST",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify({
+        guestCartId: randomUUID(),
+        lines: [
+          ...visitorVariants.map((variant, idx) => ({
+            productId: product.id,
+            variantId: variant.id,
+            quantity: 1,
+            addedAt: new Date(
+              currentNow.getTime() - (idx + 1) * 1000,
+            ).toISOString(),
+          })),
+        ],
+      }),
+    });
+    expect(mergeRes.status).toBe(200);
+    const mergeBody = (await mergeRes.json()) as {
+      data: { lines: Array<{ variantId: string }> };
+    };
+    expect(mergeBody.data.lines).toHaveLength(20);
+    expect(
+      mergeBody.data.lines.find((l) => l.variantId === staleVariant.id),
+    ).toBeUndefined();
+
+    // Now send a new merge with 2 extra visitor lines: existing 20 slots win, both dropped as DROPPED_CART_FULL
+    const overflowVar = product.variants[20];
+    if (!overflowVar) throw new Error("overflowVar missing");
+    const overflowMerge = await fetch(`${baseUrl}/api/cart/merge`, {
+      method: "POST",
+      headers: authHeaders(accessToken),
+      body: JSON.stringify({
+        guestCartId: randomUUID(),
+        lines: [
+          {
+            productId: product.id,
+            variantId: overflowVar.id,
+            quantity: 1,
+            addedAt: currentNow.toISOString(),
+          },
+        ],
+      }),
+    });
+    expect(overflowMerge.status).toBe(200);
+    const overflowBody = (await overflowMerge.json()) as {
+      data: {
+        lines: Array<{ variantId: string }>;
+        adjustments: Array<{
+          variantId: string;
+          kind: string;
+          quantity: number;
+        }>;
+      };
+    };
+    expect(overflowBody.data.lines).toHaveLength(20);
+    expect(overflowBody.data.adjustments).toEqual([
+      {
+        variantId: overflowVar.id,
+        title: "Palette Yarn",
+        kind: "DROPPED_CART_FULL",
+        quantity: 0,
+      },
+    ]);
+    currentNow = new Date("2026-11-27T12:00:00.000Z");
+  });
+
   it("merges visitor lines into account cart with adjustments and enforces guestCartId idempotency (AC-11)", async () => {
     currentNow = new Date("2026-11-27T12:00:00.000Z");
     const { accessToken } = await createTestUser();

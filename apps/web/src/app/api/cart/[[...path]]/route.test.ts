@@ -232,4 +232,167 @@ describe("cart proxy allowlist, limits, and refresh", () => {
       },
     });
   });
+
+  it("refreshes and replays POST /api/cart/items with its body on 401 and skips refresh for /quote (AC-12, AC-16)", async () => {
+    const addReq = new NextRequest("http://web.test/api/cart/items", {
+      method: "POST",
+      headers: {
+        origin: "http://web.test",
+        cookie: "cp_refresh=old-refresh",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        productId: "0194f3e0-1234-7abc-8def-012345678901",
+        variantId: VARIANT_ID,
+      }),
+    });
+    const addRes = await POST(addReq, {
+      params: Promise.resolve({ path: ["items"] }),
+    });
+    expect(addRes.status).toBe(200);
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual([
+      "/api/cart/items",
+      "/api/auth/refresh",
+      "/api/cart/items",
+    ]);
+    expect(calls[2]?.init?.body).toBeInstanceOf(ArrayBuffer);
+    expect(new TextDecoder().decode(calls[2]?.init?.body as ArrayBuffer)).toBe(
+      JSON.stringify({
+        productId: "0194f3e0-1234-7abc-8def-012345678901",
+        variantId: VARIANT_ID,
+      }),
+    );
+
+    calls.length = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Response(JSON.stringify({ error: { message: "No secret" } }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+    const quote401 = await POST(
+      new NextRequest("http://web.test/api/cart/quote", {
+        method: "POST",
+        headers: {
+          origin: "http://web.test",
+          cookie: "cp_refresh=old-refresh",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ lines: [] }),
+      }),
+      { params: Promise.resolve({ path: ["quote"] }) },
+    );
+    expect(quote401.status).toBe(401);
+  });
+
+  it("relays clearing cookies on failed refresh, Retry-After on 429, item DELETE allowlist, and missing origin 403 (AC-16)", async () => {
+    const deleteItemRes = await DELETE(
+      new NextRequest(`http://web.test/api/cart/items/${VARIANT_ID}`, {
+        method: "DELETE",
+        headers: {
+          origin: "http://web.test",
+          cookie: "cp_access=new-access",
+        },
+      }),
+      { params: Promise.resolve({ path: ["items", VARIANT_ID] }) },
+    );
+    expect(deleteItemRes.status).toBe(200);
+
+    const badDeleteRes = await DELETE(
+      new NextRequest("http://web.test/api/cart/items/not-a-uuid", {
+        method: "DELETE",
+        headers: { origin: "http://web.test" },
+      }),
+      { params: Promise.resolve({ path: ["items", "not-a-uuid"] }) },
+    );
+    expect(badDeleteRes.status).toBe(404);
+
+    const missingOrigin = await POST(
+      new NextRequest("http://web.test/api/cart/quote", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ lines: [] }),
+      }),
+      { params: Promise.resolve({ path: ["quote"] }) },
+    );
+    expect(missingOrigin.status).toBe(403);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.endsWith("/auth/refresh")) {
+          const headers = new Headers();
+          headers.append(
+            "set-cookie",
+            "cp_access=; Max-Age=0; Path=/; HttpOnly",
+          );
+          headers.append(
+            "set-cookie",
+            "cp_refresh=; Max-Age=0; Path=/; HttpOnly",
+          );
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { message: "Expired" } }), {
+              status: 401,
+              headers,
+            }),
+          );
+        }
+        if (url.endsWith("/cart/quote")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { message: "Slow down" } }), {
+              status: 429,
+              headers: {
+                "content-type": "application/json",
+                "retry-after": "42",
+              },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: { message: "Unauthorized" } }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }),
+    );
+
+    const failedRefreshRes = await GET(
+      new NextRequest("http://web.test/api/cart", {
+        headers: { cookie: "cp_refresh=expired" },
+      }),
+      { params: Promise.resolve({}) },
+    );
+    expect(failedRefreshRes.status).toBe(401);
+    expect(failedRefreshRes.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("cp_access=; Max-Age=0"),
+        expect.stringContaining("cp_refresh=; Max-Age=0"),
+      ]),
+    );
+
+    const limitedRes = await POST(
+      new NextRequest("http://web.test/api/cart/quote", {
+        method: "POST",
+        headers: {
+          origin: "http://web.test",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ lines: [] }),
+      }),
+      { params: Promise.resolve({ path: ["quote"] }) },
+    );
+    expect(limitedRes.status).toBe(429);
+    expect(limitedRes.headers.get("retry-after")).toBe("42");
+  });
 });

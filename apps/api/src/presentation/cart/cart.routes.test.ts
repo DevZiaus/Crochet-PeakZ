@@ -3,6 +3,12 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../app.js";
 import type { ApiEnv } from "../../config/env.js";
+import type {
+  CartRepository,
+  CartTransaction,
+  PersistedCartItem,
+} from "../../domain/ports/cart-repository.js";
+import { JwtTokenService } from "../../infrastructure/auth/jwt-token-service.js";
 import {
   InMemoryCatalogRepository,
   identityImageUrls,
@@ -302,5 +308,393 @@ describe("POST /api/cart/quote", () => {
     });
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+  });
+});
+
+/** Minimal in memory `CartRepository` to exercise route validation and rate limits offline. */
+class FakeCartRepository implements CartRepository {
+  private readonly carts = new Map<
+    string,
+    {
+      id: string;
+      userId: string;
+      lastMergedGuestCartId: string | null;
+      updatedAt: Date;
+      items: PersistedCartItem[];
+    }
+  >();
+
+  constructor(private readonly catalog: InMemoryCatalogRepository) {}
+
+  async withLockedCart<T>(
+    userId: string,
+    now: Date,
+    work: (tx: CartTransaction) => Promise<T>,
+  ): Promise<T> {
+    let record = this.carts.get(userId);
+    if (!record) {
+      record = {
+        id: `cart-${userId}`,
+        userId,
+        lastMergedGuestCartId: null,
+        updatedAt: now,
+        items: [],
+      };
+      this.carts.set(userId, record);
+    }
+
+    const active = record;
+    const tx: CartTransaction = {
+      cart: {
+        id: active.id,
+        userId: active.userId,
+        lastMergedGuestCartId: active.lastMergedGuestCartId,
+        updatedAt: active.updatedAt,
+        items: [...active.items],
+      },
+      findCatalogSnapshots: (input) => this.catalog.findCartSnapshots(input),
+      deleteAllItems: ({ touchUpdatedAt, now: nextNow }) => {
+        active.items = [];
+        if (touchUpdatedAt) {
+          active.updatedAt = nextNow;
+        }
+        return Promise.resolve();
+      },
+      lowerItemQuantitiesSilently: (updates) => {
+        for (const update of updates) {
+          const item = active.items.find(
+            (i) => i.variantId === update.variantId,
+          );
+          if (item) {
+            item.quantity = update.quantity;
+          }
+        }
+        return Promise.resolve();
+      },
+      upsertItem: (input) => {
+        const existing = active.items.find(
+          (i) => i.variantId === input.variantId,
+        );
+        if (existing) {
+          existing.quantity = input.quantity;
+        } else {
+          active.items.push({
+            id: `item-${input.variantId}`,
+            productId: input.productId,
+            variantId: input.variantId,
+            quantity: input.quantity,
+            createdAt: input.createdAt,
+          });
+        }
+        active.updatedAt = input.now;
+        return Promise.resolve();
+      },
+      updateItemQuantity: (input) => {
+        const existing = active.items.find(
+          (i) => i.variantId === input.variantId,
+        );
+        if (existing) {
+          existing.quantity = input.quantity;
+          active.updatedAt = input.now;
+        }
+        return Promise.resolve();
+      },
+      deleteItem: (input) => {
+        const before = active.items.length;
+        active.items = active.items.filter(
+          (i) => i.variantId !== input.variantId,
+        );
+        if (active.items.length !== before) {
+          active.updatedAt = input.now;
+          return Promise.resolve(true);
+        }
+        return Promise.resolve(false);
+      },
+      applyMerge: (input) => {
+        active.lastMergedGuestCartId = input.guestCartId;
+        active.items = input.lines.map((line) => ({
+          id: `item-${line.variantId}`,
+          productId: line.productId,
+          variantId: line.variantId,
+          quantity: line.quantity,
+          createdAt: line.addedAt,
+        }));
+        active.updatedAt = input.now;
+        return Promise.resolve();
+      },
+    };
+
+    return work(tx);
+  }
+}
+
+describe("Account cart route validation and per-user rate limits (AC-16)", () => {
+  let accountServer: Server;
+  let accountBaseUrl: string;
+  let tokens: JwtTokenService;
+
+  const USER_VALIDATION = "0194f3e0-9000-7abc-8def-012345678901";
+  const USER_READ_LIMIT = "0194f3e0-9000-7abc-8def-012345678902";
+  const USER_READ_OTHER = "0194f3e0-9000-7abc-8def-012345678903";
+  const USER_WRITE_LIMIT = "0194f3e0-9000-7abc-8def-012345678904";
+  const USER_WRITE_OTHER = "0194f3e0-9000-7abc-8def-012345678905";
+
+  let nowMs = 1_700_000_000_000;
+
+  beforeAll(async () => {
+    tokens = new JwtTokenService({
+      jwtSecret: testEnv.jwtSecret,
+      refreshSecret: testEnv.jwtRefreshSecret,
+    });
+
+    const fixedNow = new Date("2026-11-27T12:00:00.000Z");
+    const cartRouter = createCartRouter({
+      quote: {
+        catalog: repository,
+        imageUrls: identityImageUrls,
+        clock: { now: () => fixedNow },
+      },
+      account: {
+        carts: new FakeCartRepository(repository),
+        imageUrls: identityImageUrls,
+        clock: { now: () => fixedNow },
+      },
+      tokens,
+      proxySharedSecret: PROXY_SECRET,
+      webAppUrl: WEB_APP_URL,
+      trustedProxyHops: 1,
+      rateLimitNow: () => nowMs,
+    });
+
+    const app = createApp(
+      testEnv,
+      () => Promise.resolve(true),
+      undefined,
+      undefined,
+      undefined,
+      cartRouter,
+    );
+
+    await new Promise<void>((resolve) => {
+      accountServer = app.listen(0, "127.0.0.1", () => {
+        const address = accountServer.address() as AddressInfo;
+        accountBaseUrl = `http://127.0.0.1:${address.port}`;
+        resolve();
+      });
+    });
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve, reject) => {
+      accountServer.close((error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve();
+      });
+    });
+  });
+
+  it("rejects tampered tokens with 401 and malformed account bodies or UUID params with 400 INVALID_CART", async () => {
+    const tampered = await fetch(`${accountBaseUrl}/api/cart`, {
+      headers: {
+        "x-proxy-secret": PROXY_SECRET,
+        cookie: "cp_access=not.a.valid.jwt",
+      },
+    });
+    expect(tampered.status).toBe(401);
+
+    const token = await tokens.signAccessToken({
+      sub: USER_VALIDATION,
+      role: "CUSTOMER",
+    });
+    const headers = {
+      "content-type": "application/json",
+      "x-proxy-secret": PROXY_SECRET,
+      "x-proxy-client-ip": "198.51.100.70",
+      origin: WEB_APP_URL,
+      cookie: `cp_access=${token}`,
+    };
+
+    const badAdd = await fetch(`${accountBaseUrl}/api/cart/items`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ productId: "bad", variantId: VAR_IN_STOCK }),
+    });
+    expect(badAdd.status).toBe(400);
+    expect(
+      ((await badAdd.json()) as { error: { code: string } }).error.code,
+    ).toBe("INVALID_CART");
+
+    const badPatchParam = await fetch(
+      `${accountBaseUrl}/api/cart/items/not-a-uuid`,
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ quantity: 2 }),
+      },
+    );
+    expect(badPatchParam.status).toBe(400);
+    expect(
+      ((await badPatchParam.json()) as { error: { code: string } }).error.code,
+    ).toBe("INVALID_CART");
+
+    const badPatchBody = await fetch(
+      `${accountBaseUrl}/api/cart/items/${VAR_IN_STOCK}`,
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ quantity: 11 }),
+      },
+    );
+    expect(badPatchBody.status).toBe(400);
+    expect(
+      ((await badPatchBody.json()) as { error: { code: string } }).error.code,
+    ).toBe("INVALID_CART");
+
+    const badDeleteParam = await fetch(
+      `${accountBaseUrl}/api/cart/items/not-a-uuid`,
+      {
+        method: "DELETE",
+        headers,
+      },
+    );
+    expect(badDeleteParam.status).toBe(400);
+    expect(
+      ((await badDeleteParam.json()) as { error: { code: string } }).error.code,
+    ).toBe("INVALID_CART");
+
+    const badMerge = await fetch(`${accountBaseUrl}/api/cart/merge`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ guestCartId: "bad", lines: [] }),
+    });
+    expect(badMerge.status).toBe(400);
+    expect(
+      ((await badMerge.json()) as { error: { code: string } }).error.code,
+    ).toBe("INVALID_CART");
+  });
+
+  it("enforces 120/min per-user rate limit on GET /api/cart without blocking other users", async () => {
+    nowMs = 1_700_000_000_000;
+    const tokenA = await tokens.signAccessToken({
+      sub: USER_READ_LIMIT,
+      role: "CUSTOMER",
+    });
+    const tokenB = await tokens.signAccessToken({
+      sub: USER_READ_OTHER,
+      role: "CUSTOMER",
+    });
+
+    for (let i = 0; i < 120; i += 1) {
+      const ok = await fetch(`${accountBaseUrl}/api/cart`, {
+        headers: {
+          "x-proxy-secret": PROXY_SECRET,
+          "x-proxy-client-ip": "198.51.100.80",
+          cookie: `cp_access=${tokenA}`,
+        },
+      });
+      expect(ok.status).toBe(200);
+    }
+
+    const limited = await fetch(`${accountBaseUrl}/api/cart`, {
+      headers: {
+        "x-proxy-secret": PROXY_SECRET,
+        "x-proxy-client-ip": "198.51.100.80",
+        cookie: `cp_access=${tokenA}`,
+      },
+    });
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+
+    const otherUser = await fetch(`${accountBaseUrl}/api/cart`, {
+      headers: {
+        "x-proxy-secret": PROXY_SECRET,
+        "x-proxy-client-ip": "198.51.100.80",
+        cookie: `cp_access=${tokenB}`,
+      },
+    });
+    expect(otherUser.status).toBe(200);
+  });
+
+  it("enforces shared 120/min per-user write limit across POST, PATCH, DELETE, and merge", async () => {
+    nowMs = 1_700_000_000_000;
+    const tokenA = await tokens.signAccessToken({
+      sub: USER_WRITE_LIMIT,
+      role: "CUSTOMER",
+    });
+    const tokenB = await tokens.signAccessToken({
+      sub: USER_WRITE_OTHER,
+      role: "CUSTOMER",
+    });
+
+    const headersFor = (token: string): Record<string, string> => ({
+      "content-type": "application/json",
+      "x-proxy-secret": PROXY_SECRET,
+      "x-proxy-client-ip": "198.51.100.90",
+      origin: WEB_APP_URL,
+      cookie: `cp_access=${token}`,
+    });
+
+    // Mix across write endpoints inside one 120-request bucket
+    const addRes = await fetch(`${accountBaseUrl}/api/cart/items`, {
+      method: "POST",
+      headers: headersFor(tokenA),
+      body: JSON.stringify({
+        productId: PROD_STANDARD,
+        variantId: VAR_IN_STOCK,
+      }),
+    });
+    expect(addRes.status).toBe(200);
+    expect(((await addRes.json()) as { outcome: string }).outcome).toBe(
+      "ADDED",
+    );
+
+    for (let i = 1; i < 118; i += 1) {
+      const patchRes = await fetch(
+        `${accountBaseUrl}/api/cart/items/${VAR_IN_STOCK}`,
+        {
+          method: "PATCH",
+          headers: headersFor(tokenA),
+          body: JSON.stringify({ quantity: 2 }),
+        },
+      );
+      expect(patchRes.status).toBe(200);
+    }
+
+    const delItemRes = await fetch(
+      `${accountBaseUrl}/api/cart/items/${VAR_IN_STOCK}`,
+      {
+        method: "DELETE",
+        headers: headersFor(tokenA),
+      },
+    );
+    expect(delItemRes.status).toBe(200);
+
+    const mergeRes = await fetch(`${accountBaseUrl}/api/cart/merge`, {
+      method: "POST",
+      headers: headersFor(tokenA),
+      body: JSON.stringify({
+        guestCartId: "6ba7b810-9dad-41d1-80b4-00c04fd430c8",
+        lines: [],
+      }),
+    });
+    expect(mergeRes.status).toBe(200);
+
+    // 121st write (DELETE /api/cart) shares the same write bucket -> 429
+    const limitedWrite = await fetch(`${accountBaseUrl}/api/cart`, {
+      method: "DELETE",
+      headers: headersFor(tokenA),
+    });
+    expect(limitedWrite.status).toBe(429);
+    expect(Number(limitedWrite.headers.get("retry-after"))).toBeGreaterThan(0);
+
+    // User B is unaffected
+    const otherWrite = await fetch(`${accountBaseUrl}/api/cart`, {
+      method: "DELETE",
+      headers: headersFor(tokenB),
+    });
+    expect(otherWrite.status).toBe(200);
   });
 });
