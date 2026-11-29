@@ -8,6 +8,7 @@ import {
   CART_EXPIRY_MS,
   CART_MAX_LINE_QUANTITY,
   CART_MAX_LINES,
+  cartLineInputSchema,
   cartUuidSchema,
 } from "@crochet-peakz/shared";
 
@@ -171,32 +172,21 @@ function parsePersistedState(
   const validLines: GuestCartLine[] = [];
 
   for (const item of lines) {
-    if (typeof item !== "object" || item === null) {
-      return null;
-    }
-    const line = item as Record<string, unknown>;
+    const parsedLine = cartLineInputSchema.safeParse(item);
     if (
-      typeof line.productId !== "string" ||
-      !cartUuidSchema.safeParse(line.productId).success ||
-      typeof line.variantId !== "string" ||
-      !cartUuidSchema.safeParse(line.variantId).success ||
-      typeof line.quantity !== "number" ||
-      !Number.isInteger(line.quantity) ||
-      line.quantity < 1 ||
-      line.quantity > CART_MAX_LINE_QUANTITY ||
-      typeof line.addedAt !== "string" ||
-      !Number.isFinite(Date.parse(line.addedAt)) ||
-      seenVariants.has(line.variantId)
+      !parsedLine.success ||
+      parsedLine.data.addedAt === undefined ||
+      seenVariants.has(parsedLine.data.variantId)
     ) {
       return null;
     }
 
-    seenVariants.add(line.variantId);
+    seenVariants.add(parsedLine.data.variantId);
     validLines.push({
-      productId: line.productId,
-      variantId: line.variantId,
-      quantity: line.quantity,
-      addedAt: line.addedAt,
+      productId: parsedLine.data.productId,
+      variantId: parsedLine.data.variantId,
+      quantity: parsedLine.data.quantity,
+      addedAt: parsedLine.data.addedAt,
     });
   }
 

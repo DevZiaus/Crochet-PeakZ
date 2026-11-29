@@ -202,10 +202,17 @@ export function CartProvider({ children }: CartProviderProps) {
   const requestCounterRef = useRef(0);
   const hasResolvedLinesRef = useRef(false);
   const previousUserIdRef = useRef<string | null>(null);
+  const preserveGuestCartOnSignOutRef = useRef(false);
 
   const updateResolvedLines = useCallback((nextLines: CartLineDto[]) => {
     hasResolvedLinesRef.current = nextLines.length > 0;
     setResolvedLines(nextLines);
+  }, []);
+
+  const supersedeInFlightReads = useCallback(() => {
+    requestCounterRef.current += 1;
+    setLoading(false);
+    setRevalidating(false);
   }, []);
 
   const announce = useCallback((message: string) => {
@@ -366,6 +373,7 @@ export function CartProvider({ children }: CartProviderProps) {
         }
 
         // Clear local browser cart and rotate guestCartId ONLY after merge succeeds (AC-11).
+        preserveGuestCartOnSignOutRef.current = false;
         useGuestCartStore.getState().clearGuestCart();
         recordLoweredFromLines(response.data.lines, false);
         updateResolvedLines(response.data.lines);
@@ -383,6 +391,8 @@ export function CartProvider({ children }: CartProviderProps) {
           return;
         }
         if (handleUnauthorized(error)) {
+          // Proxy refresh failed during sign in merge; keep browser lines for retry (AC-11).
+          preserveGuestCartOnSignOutRef.current = true;
           return;
         }
         // Keep browser cart intact so the next load or retry merges it (AC-11).
@@ -438,6 +448,7 @@ export function CartProvider({ children }: CartProviderProps) {
           if (cancelled) {
             return;
           }
+          preserveGuestCartOnSignOutRef.current = false;
           updateResolvedLines([]);
           setAccountLoaded(false);
           setLoweredNotices({});
@@ -453,6 +464,7 @@ export function CartProvider({ children }: CartProviderProps) {
 
     // Signed out: drop account lines from memory immediately and show an empty
     // browser cart with a fresh guestCartId while leaving server cart intact (AC-12).
+    // Preserve browser lines only when an auth recovery failure aborted merge (AC-11).
     if (prevUserId !== null) {
       requestCounterRef.current += 1;
       let cancelled = false;
@@ -460,7 +472,11 @@ export function CartProvider({ children }: CartProviderProps) {
         if (cancelled) {
           return;
         }
-        useGuestCartStore.getState().clearGuestCart();
+        const preserveGuestCart = preserveGuestCartOnSignOutRef.current;
+        preserveGuestCartOnSignOutRef.current = false;
+        if (!preserveGuestCart) {
+          useGuestCartStore.getState().clearGuestCart();
+        }
         updateResolvedLines([]);
         setAccountLoaded(false);
         setLoweredNotices({});
@@ -558,6 +574,7 @@ export function CartProvider({ children }: CartProviderProps) {
         return;
       }
 
+      supersedeInFlightReads();
       setAddingVariantId(input.variantId);
       try {
         if (activeUserId !== null) {
@@ -566,6 +583,7 @@ export function CartProvider({ children }: CartProviderProps) {
             variantId: input.variantId,
           });
 
+          supersedeInFlightReads();
           recordLoweredFromLines(response.data.lines, false);
           updateResolvedLines(response.data.lines);
           setAccountLoaded(true);
@@ -666,6 +684,7 @@ export function CartProvider({ children }: CartProviderProps) {
         }
 
         if (existing && existing.quantity >= targetQuoted.maxQuantity) {
+          supersedeInFlightReads();
           recordLoweredFromLines(quotedLines, true);
           updateResolvedLines(quotedLines);
           setLoadError(false);
@@ -680,6 +699,7 @@ export function CartProvider({ children }: CartProviderProps) {
           return;
         }
 
+        supersedeInFlightReads();
         store.addOrIncrementLine(input.productId, input.variantId, nowIso);
 
         const otherLowered: Record<string, number> = {};
@@ -716,12 +736,14 @@ export function CartProvider({ children }: CartProviderProps) {
       clearLineNotices,
       handleUnauthorized,
       recordLoweredFromLines,
+      supersedeInFlightReads,
       updateResolvedLines,
     ],
   );
 
   const setItemQuantity = useCallback(
     async (variantId: string, quantity: number): Promise<void> => {
+      supersedeInFlightReads();
       setPendingVariantIds((prev) => new Set(prev).add(variantId));
       try {
         const clampedRequest = Math.max(
@@ -734,6 +756,7 @@ export function CartProvider({ children }: CartProviderProps) {
             variantId,
             clampedRequest,
           );
+          supersedeInFlightReads();
           const updatedLines = response.data.lines;
           const targetLine = updatedLines.find(
             (line) => line.variantId === variantId,
@@ -785,11 +808,13 @@ export function CartProvider({ children }: CartProviderProps) {
         );
 
         if (!targetQuoted || targetQuoted.maxQuantity === 0) {
+          supersedeInFlightReads();
           updateResolvedLines(quotedLines);
           toast.error(CART_ITEM_UNAVAILABLE_TOAST);
           return;
         }
 
+        supersedeInFlightReads();
         const effectiveQty = targetQuoted.quantity;
         store.setLineQuantity(variantId, effectiveQty);
 
@@ -826,6 +851,7 @@ export function CartProvider({ children }: CartProviderProps) {
           error.code === "ITEM_UNAVAILABLE"
         ) {
           if (error.cartData) {
+            supersedeInFlightReads();
             updateResolvedLines(error.cartData.lines);
           }
           toast.error(CART_ITEM_UNAVAILABLE_TOAST);
@@ -846,12 +872,14 @@ export function CartProvider({ children }: CartProviderProps) {
       clearLineNotices,
       handleUnauthorized,
       recordLoweredFromLines,
+      supersedeInFlightReads,
       updateResolvedLines,
     ],
   );
 
   const removeItem = useCallback(
     async (variantId: string): Promise<void> => {
+      supersedeInFlightReads();
       setPendingVariantIds((prev) => new Set(prev).add(variantId));
       try {
         const existingTitle =
@@ -860,6 +888,7 @@ export function CartProvider({ children }: CartProviderProps) {
 
         if (activeUserId !== null) {
           const response = await removeAccountCartItem(variantId);
+          supersedeInFlightReads();
           clearLineNotices(variantId);
           recordLoweredFromLines(response.data.lines, false);
           updateResolvedLines(response.data.lines);
@@ -869,6 +898,7 @@ export function CartProvider({ children }: CartProviderProps) {
           return;
         }
 
+        supersedeInFlightReads();
         useGuestCartStore.getState().removeLine(variantId);
         clearLineNotices(variantId);
         const remaining = resolvedLines.filter(
@@ -895,15 +925,18 @@ export function CartProvider({ children }: CartProviderProps) {
       handleUnauthorized,
       recordLoweredFromLines,
       resolvedLines,
+      supersedeInFlightReads,
       updateResolvedLines,
     ],
   );
 
   const clearCart = useCallback(async (): Promise<boolean> => {
+    supersedeInFlightReads();
     setClearing(true);
     try {
       if (activeUserId !== null) {
         await clearAccountCart();
+        supersedeInFlightReads();
         updateResolvedLines([]);
         setLoweredNotices({});
         setAtLimitVariantId(null);
@@ -913,6 +946,7 @@ export function CartProvider({ children }: CartProviderProps) {
         return true;
       }
 
+      supersedeInFlightReads();
       useGuestCartStore.getState().clearGuestCart();
       updateResolvedLines([]);
       setLoweredNotices({});
@@ -928,7 +962,13 @@ export function CartProvider({ children }: CartProviderProps) {
     } finally {
       setClearing(false);
     }
-  }, [activeUserId, announce, handleUnauthorized, updateResolvedLines]);
+  }, [
+    activeUserId,
+    announce,
+    handleUnauthorized,
+    supersedeInFlightReads,
+    updateResolvedLines,
+  ]);
 
   const dismissMergeBanner = useCallback(() => {
     setMergeAdjustments([]);

@@ -402,6 +402,19 @@ export function applySetQuantity(
 }
 
 /**
+ * Classifies a clamped merge quantity as stock `LOWERED` vs policy `CAPPED`.
+ */
+function classifyCapAdjustmentKind(
+  productType: CartProductSnapshot["productType"],
+  stockQuantity: number,
+): "LOWERED" | "CAPPED" {
+  return productType !== "ONE_OF_A_KIND" &&
+    stockQuantity < CART_MAX_LINE_QUANTITY
+    ? "LOWERED"
+    : "CAPPED";
+}
+
+/**
  * Merges visitor browser lines into an existing account cart.
  *
  * Existing account lines keep their slots first. Visitor lines are processed
@@ -444,24 +457,9 @@ export function mergeLines(
     const existing = merged.get(visitorLine.variantId);
 
     if (existing) {
-      if (!productSellable || !variantMatches) {
-        adjustments.push({
-          variantId: visitorLine.variantId,
-          title: product?.title ?? null,
-          kind: "UNAVAILABLE",
-          quantity: 0,
-        });
-        adjustedVariants.add(visitorLine.variantId);
-        continue;
-      }
-
-      if (maxQuantity === 0) {
-        adjustments.push({
-          variantId: visitorLine.variantId,
-          title: product.title,
-          kind: "OUT_OF_STOCK",
-          quantity: 0,
-        });
+      if (!productSellable || !variantMatches || maxQuantity === 0) {
+        // The existing account line stays in the cart with its own status badge
+        // so the shopper can review and remove it; do not claim it was removed.
         adjustedVariants.add(visitorLine.variantId);
         continue;
       }
@@ -469,13 +467,10 @@ export function mergeLines(
       const combined = existing.quantity + visitorLine.quantity;
       if (combined > maxQuantity) {
         existing.quantity = maxQuantity;
-        const kind =
-          variant.stockQuantity < combined &&
-          variant.stockQuantity <= maxQuantity &&
-          product.productType !== "ONE_OF_A_KIND" &&
-          variant.stockQuantity < CART_MAX_LINE_QUANTITY
-            ? "LOWERED"
-            : "CAPPED";
+        const kind = classifyCapAdjustmentKind(
+          product.productType,
+          variant.stockQuantity,
+        );
         adjustments.push({
           variantId: visitorLine.variantId,
           title: product.title,
@@ -531,12 +526,10 @@ export function mergeLines(
     });
 
     if (clampedQty < visitorLine.quantity) {
-      const kind =
-        variant.stockQuantity < visitorLine.quantity &&
-        product.productType !== "ONE_OF_A_KIND" &&
-        variant.stockQuantity < CART_MAX_LINE_QUANTITY
-          ? "LOWERED"
-          : "CAPPED";
+      const kind = classifyCapAdjustmentKind(
+        product.productType,
+        variant.stockQuantity,
+      );
       adjustments.push({
         variantId: visitorLine.variantId,
         title: product.title,

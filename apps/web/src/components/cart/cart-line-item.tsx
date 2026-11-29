@@ -51,7 +51,9 @@ export function CartLineItem({
 }: CartLineItemProps) {
   const displayTitle = line.title ?? "Unavailable item";
   const productHref =
-    line.slug !== null && line.title !== null ? `/shop/${line.slug}` : null;
+    line.status !== "UNAVAILABLE" && line.slug !== null && line.title !== null
+      ? `/shop/${line.slug}`
+      : null;
   const imageAlt = line.imageAlt ?? displayTitle;
   const unitPrice = currency === "BDT" ? line.unitPriceBdt : line.unitPriceUsd;
   const lineTotal =
