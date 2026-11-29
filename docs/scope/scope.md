@@ -181,8 +181,8 @@ Persistent client side shopping cart (Zustand) with variant selection, quantity 
   - [x] Sign in merge, sign out transition, and reverse proxy routing in Caddy, Nginx, and deployment docs (AC-11, AC-12, AC-16)
   - [x] Full test pass: component suites and Playwright cart end to end flow with axe checks in light and dark themes (AC-17, AC-18)
 - [x] Verify it: `/check verify shopping cart`
-- [ ] Test it: `/test shopping cart`
-- [ ] Review it (fresh model): `/check review shopping cart`
+- [x] Test it: `/test shopping cart`
+- [x] Review it (fresh model): `/check review shopping cart`
 - [ ] Document it: `/document shopping cart`
 
 ### 9. Checkout & Stripe payment · needs a decision · GA
