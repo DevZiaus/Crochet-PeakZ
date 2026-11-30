@@ -98,11 +98,12 @@ test.describe("shopping cart end to end", () => {
 
     // 1. Visitor checks non-cartable DIGITAL product note (AC-2).
     await page.goto(DIGITAL_SLUG);
+    const main = page.locator("#main-content");
     await expect(
-      page.getByRole("button", { name: "Add to cart" }),
+      main.getByRole("button", { name: "Add to cart" }),
     ).toBeDisabled();
     await expect(
-      page.getByText("Digital patterns are coming to the cart soon."),
+      main.getByText("Digital patterns are coming to the cart soon."),
     ).toBeVisible();
 
     // 2. Visitor adds a STANDARD in-stock product (AC-1, AC-3, AC-4).

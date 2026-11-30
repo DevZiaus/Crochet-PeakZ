@@ -379,10 +379,14 @@ test("resets minPrice and maxPrice on /shop with replace navigation and leaves o
   await page.goto("/collections");
   await switchCurrencyInUi(page, isMobile, "USD");
   await expect(page).toHaveURL(/\/collections$/);
-  const cookies = await page.context().cookies();
-  expect(cookies.find((cookie) => cookie.name === "cp_currency")?.value).toBe(
-    "USD",
-  );
+  await expect
+    .poll(
+      async () =>
+        (await page.context().cookies()).find(
+          (cookie) => cookie.name === "cp_currency",
+        )?.value,
+    )
+    .toBe("USD");
 });
 
 test("supports full keyboard switching, announces changes, restores focus, and passes WCAG 2.1 AA axe checks (AC-8)", async ({
@@ -439,7 +443,9 @@ test("supports full keyboard switching, announces changes, restores focus, and p
   await expect(usdTrigger).toBeEnabled();
   await expect(usdTrigger).toBeFocused();
   await expect(
-    page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]'),
+    page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]', {
+      hasText: "Prices now shown in US dollars",
+    }),
   ).toHaveText("Prices now shown in US dollars");
 
   await assertNoAxeViolations(page, "shop desktop after switch to USD");
@@ -454,6 +460,8 @@ test("supports full keyboard switching, announces changes, restores focus, and p
   await expect(bdtTrigger).toBeEnabled();
   await expect(bdtTrigger).toBeFocused();
   await expect(
-    page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]'),
+    page.locator('[role="status"][aria-live="polite"][aria-atomic="true"]', {
+      hasText: "Prices now shown in Bangladeshi taka",
+    }),
   ).toHaveText("Prices now shown in Bangladeshi taka");
 });
