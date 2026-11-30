@@ -375,6 +375,7 @@ describe("noindex header", () => {
     "/forgot-password",
     "/reset-password",
     "/auth/callback",
+    "/cart",
   ])("marks %s as noindex", (path) => {
     return proxy(request(path)).then((response) => {
       expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
