@@ -27,6 +27,11 @@ apps/api/src/generated/
 .vscode/
 .idea/
 .claude/
+.agents/
+docs/reviews/
+CLAUDE.md
+opencode.json
+skills-lock.json
 *.local.json
 *.swp
 *.swo
