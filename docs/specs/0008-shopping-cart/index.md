@@ -1,7 +1,7 @@
 # 0008. Shopping cart with a browser cart for visitors and a server cart for accounts
 
 **Date**: 2026-11-27
-**Status**: In Progress
+**Status**: Accepted
 
 ## Summary
 

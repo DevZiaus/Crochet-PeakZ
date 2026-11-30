@@ -46,38 +46,42 @@ npm run db:studio --workspace=@crochet-peakz/api
 
 ## Key files
 
-| File                                                  | Owns                                                                                       |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `src/index.ts`                                        | Composition root: env + database setup, Express app, listen, graceful shutdown             |
-| `src/app.ts`                                          | Express app factory shared by `index.ts` and integration tests                             |
-| `src/domain/entities/`                                | `User` and `Session` entities with the auth invariants                                     |
-| `src/application/use-cases/`                          | Auth use cases: register, login, refresh, verify, reset, OAuth, me, and logout             |
-| `src/infrastructure/auth/`                            | bcrypt password hasher and `jose` access token service                                     |
-| `src/infrastructure/email/`                           | Resend senders and email templates for auth and contact submissions                        |
-| `src/infrastructure/oauth/`                           | Passport Google and Facebook strategies                                                    |
-| `src/presentation/auth/`                              | Auth routes, middleware, cookies, proxy guard, and throttling                              |
-| `src/domain/catalog/`                                 | Catalog visibility, stock, pricing, image, variant, and category tree rules                |
-| `src/application/catalog/`                            | Catalog list/detail use cases and DTO mappers                                              |
-| `src/infrastructure/database/catalog.repository.ts`   | Prisma catalog reads with visibility and subtree counts                                    |
-| `src/infrastructure/cloudinary/image-url-resolver.ts` | Cloudinary public id to delivery URL resolver                                              |
-| `src/presentation/catalog/`                           | Public catalog routes and strict query validation                                          |
-| `src/domain/contact/`                                 | Contact message validation rules, anti spam checks, and email/rate limiter ports           |
-| `src/application/contact/`                            | `submitContact` orchestrator coordinating validation, rate limiting, and delivery rollback |
-| `src/presentation/contact/`                           | Public `POST /api/contact` router and bounded in memory rate limiter                       |
-| `src/config/env.ts`                                   | Environment parsing and validation (runtime, auth, OAuth, email, and proxy settings)       |
-| `src/infrastructure/database/prisma.ts`               | Prisma client + `@prisma/adapter-pg` factory, health check, disconnect helper              |
-| `src/generated/prisma/`                               | Generated Prisma Client (gitignored; recreated by `prisma generate`)                       |
-| `prisma/schema.prisma`                                | Database schema (PostgreSQL, single `DATABASE_URL`)                                        |
-| `prisma.config.ts`                                    | Prisma CLI config: datasource URL, schema path, migrations path, and seed command          |
-| `prisma/seed.ts`                                      | Seed script for realistic local data (users, categories, products, settings)               |
-| `src/presentation/routes/health.routes.ts`            | `/api/health` (liveness) and `/api/health/ready` (PostgreSQL readiness)                    |
-| `src/presentation/middleware/errorHandler.ts`         | Centralized error handler and `AppError` class                                             |
-| `src/presentation/auth/oauth.integration.test.ts`     | Full OAuth round trip against the local mock provider                                      |
-| `src/test-support/mock-oauth-provider.ts`             | In-process authorize, token, and profile provider for tests                                |
-| `scripts/mock-oauth-provider.ts`                      | Manual mock provider started by `npm run dev:mock-oauth`                                   |
-| `tsconfig.json`                                       | Typecheck config: `src` + `scripts` + `prisma`, no emit                                    |
-| `tsconfig.build.json`                                 | Build config: emits `src` to `dist/` only                                                  |
-| `.env` / `.env.example`                               | Backend environment variables (DATABASE_URL, JWT, OAuth, Cloudinary, payments)             |
+| File                                                  | Owns                                                                                            |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `src/index.ts`                                        | Composition root: env + database setup, Express app, listen, graceful shutdown                  |
+| `src/app.ts`                                          | Express app factory shared by `index.ts` and integration tests                                  |
+| `src/domain/entities/`                                | `User` and `Session` entities with the auth invariants                                          |
+| `src/application/use-cases/`                          | Auth use cases: register, login, refresh, verify, reset, OAuth, me, and logout                  |
+| `src/infrastructure/auth/`                            | bcrypt password hasher and `jose` access token service                                          |
+| `src/infrastructure/email/`                           | Resend senders and email templates for auth and contact submissions                             |
+| `src/infrastructure/oauth/`                           | Passport Google and Facebook strategies                                                         |
+| `src/presentation/auth/`                              | Auth routes, middleware, cookies, proxy guard, and throttling                                   |
+| `src/domain/catalog/`                                 | Catalog visibility, stock, pricing, image, variant, and category tree rules                     |
+| `src/application/catalog/`                            | Catalog list/detail use cases and DTO mappers                                                   |
+| `src/infrastructure/database/catalog.repository.ts`   | Prisma catalog reads with visibility and subtree counts                                         |
+| `src/infrastructure/cloudinary/image-url-resolver.ts` | Cloudinary public id to delivery URL resolver                                                   |
+| `src/presentation/catalog/`                           | Public catalog routes and strict query validation                                               |
+| `src/domain/contact/`                                 | Contact message validation rules, anti spam checks, and email/rate limiter ports                |
+| `src/application/contact/`                            | `submitContact` orchestrator coordinating validation, rate limiting, and delivery rollback      |
+| `src/presentation/contact/`                           | Public `POST /api/contact` router and bounded in memory rate limiter                            |
+| `src/domain/cart/`                                    | Pure cart line resolution, quantity and limit checks, expiry, and merge rules                   |
+| `src/application/cart/`                               | Quote and account cart use cases, DTO mappers, and cart error types                             |
+| `src/infrastructure/database/cart.repository.ts`      | Row locked PostgreSQL cart repository (`INSERT ON CONFLICT DO NOTHING` and `SELECT FOR UPDATE`) |
+| `src/presentation/cart/`                              | Session scoped `/api/cart` routes, public quote route, origin guard, and rate limits            |
+| `src/config/env.ts`                                   | Environment parsing and validation (runtime, auth, OAuth, email, and proxy settings)            |
+| `src/infrastructure/database/prisma.ts`               | Prisma client + `@prisma/adapter-pg` factory, health check, disconnect helper                   |
+| `src/generated/prisma/`                               | Generated Prisma Client (gitignored; recreated by `prisma generate`)                            |
+| `prisma/schema.prisma`                                | Database schema (PostgreSQL, single `DATABASE_URL`)                                             |
+| `prisma.config.ts`                                    | Prisma CLI config: datasource URL, schema path, migrations path, and seed command               |
+| `prisma/seed.ts`                                      | Seed script for realistic local data (users, categories, products, settings)                    |
+| `src/presentation/routes/health.routes.ts`            | `/api/health` (liveness) and `/api/health/ready` (PostgreSQL readiness)                         |
+| `src/presentation/middleware/errorHandler.ts`         | Centralized error handler and `AppError` class                                                  |
+| `src/presentation/auth/oauth.integration.test.ts`     | Full OAuth round trip against the local mock provider                                           |
+| `src/test-support/mock-oauth-provider.ts`             | In-process authorize, token, and profile provider for tests                                     |
+| `scripts/mock-oauth-provider.ts`                      | Manual mock provider started by `npm run dev:mock-oauth`                                        |
+| `tsconfig.json`                                       | Typecheck config: `src` + `scripts` + `prisma`, no emit                                         |
+| `tsconfig.build.json`                                 | Build config: emits `src` to `dist/` only                                                       |
+| `.env` / `.env.example`                               | Backend environment variables (DATABASE_URL, JWT, OAuth, Cloudinary, payments)                  |
 
 ## Conventions
 
@@ -87,6 +91,7 @@ npm run db:studio --workspace=@crochet-peakz/api
 - **Auth boundary**: all auth routes mount under `/api/auth`, require the proxy shared secret, and reject state changing requests whose `Origin` does not match `WEB_APP_URL`. Auth logic stays in the Clean Architecture layers; presentation only translates HTTP.
 - **Public catalog boundary**: `/api/products`, `/api/products/:slug`, `/api/categories`, and `/api/categories/:slug` are public GET routes with no session or proxy secret. The list query is validated with the shared Zod schema (400 `INVALID_QUERY`); missing or invisible slugs return 404. Category slugs expand to subtrees in the application layer, and the repository applies visibility on every read.
 - **Public contact boundary**: `POST /api/contact` is a public JSON route (20 KB max body, same origin check, honeypot/fill time/link limits, and a bounded in memory per IP rate limit keyed via `getClientIp` using `x-proxy-client-ip` when `x-proxy-secret` matches or the configured `TRUST_PROXY` hop from `X-Forwarded-For`).
+- **Cart boundary**: all cart routes mount under `/api/cart` behind `createProxyGuard` with a 16 KB JSON body cap (401 without a valid `x-proxy-secret`). `POST /api/cart/quote` is public (60/min per IP); `GET /api/cart` (120/min per user) and all account writes (120/min shared per user, plus `WEB_APP_URL` origin check) require a valid session and lock the user's cart row inside one transaction.
 - **Route mounting**: all routers mount under `/api` (e.g. `app.use("/api", createHealthRouter(...))`).
 - **Health probes**: keep `/api/health` dependency-free (liveness) and back `/api/health/ready` with a real dependency check.
 - **Module system**: ESM (`"type": "module"`, `module: NodeNext`, `moduleResolution: NodeNext`). `tsx` runs TypeScript in dev; `tsc -p tsconfig.build.json` emits `dist/index.js` for production.
@@ -113,5 +118,6 @@ npm run db:studio --workspace=@crochet-peakz/api
 - [0002 Data model](../../docs/specs/0002-data-model/index.md)
 - [0004 Platform-agnostic deployment](../../docs/specs/0004-platform-agnostic-deployment/index.md)
 - [0006 Product catalog storefront](../../docs/specs/0006-product-catalog-storefront/index.md)
+- [0008 Shopping cart](../../docs/specs/0008-shopping-cart/index.md)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._
