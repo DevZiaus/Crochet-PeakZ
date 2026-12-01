@@ -244,9 +244,28 @@ export class AuthDatabase {
     );
   }
 
-  /** Deletes every account this fixture created and closes the connection. */
+  /** Deletes every account this fixture created (plus orders, restoring stock) and closes the connection. */
   async close(): Promise<void> {
     if (this.createdUserIds.length > 0) {
+      await this.client.query(
+        `UPDATE product_variants pv
+         SET stock_quantity = pv.stock_quantity + agg.qty
+         FROM (
+           SELECT oi.variant_id, SUM(oi.quantity)::int AS qty
+           FROM order_items oi
+           INNER JOIN orders o ON o.id = oi.order_id
+           WHERE o.user_id = ANY($1::text[])
+             AND o.order_status <> 'CANCELLED'
+             AND oi.variant_id IS NOT NULL
+           GROUP BY oi.variant_id
+         ) agg
+         WHERE pv.id = agg.variant_id`,
+        [this.createdUserIds],
+      );
+      await this.client.query(
+        `DELETE FROM orders WHERE user_id = ANY($1::text[])`,
+        [this.createdUserIds],
+      );
       await this.client.query(
         `DELETE FROM refresh_tokens WHERE user_id = ANY($1::text[])`,
         [this.createdUserIds],

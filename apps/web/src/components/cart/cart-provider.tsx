@@ -76,6 +76,10 @@ export interface CartContextValue {
   mode: CartMode;
   /** True after post mount hydration finishes (prevents SSR mismatch). */
   hydrated: boolean;
+  /** True once session state and any initial account cart sync/merge have settled. */
+  accountReady: boolean;
+  /** Monotonic counter incremented each time a visitor cart merge completes. */
+  mergeVersion: number;
   /** Total item count displayed on the header badge. */
   itemCount: number;
   /** Live resolved cart lines ordered newest first. */
@@ -114,6 +118,8 @@ export interface CartContextValue {
   closeDrawer: () => void;
   /** Revalidates live stock and pricing against the API. */
   refreshCart: () => Promise<void>;
+  /** Refreshes the account cart and broadcasts a cross tab sync notice (e.g. after checkout confirmation). */
+  notifyCartChanged: () => Promise<void>;
   /** Adds one unit of the selected variant to the cart. */
   addItem: (input: AddToCartInput) => Promise<void>;
   /** Updates the quantity of an existing cart line. */
@@ -178,6 +184,8 @@ export function CartProvider({ children }: CartProviderProps) {
   );
   const [resolvedLines, setResolvedLines] = useState<CartLineDto[]>([]);
   const [accountLoaded, setAccountLoaded] = useState(false);
+  const [accountSyncSettled, setAccountSyncSettled] = useState(false);
+  const [mergeVersion, setMergeVersion] = useState(0);
   const [loading, setLoading] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -335,6 +343,7 @@ export function CartProvider({ children }: CartProviderProps) {
         setLoadError(true);
       } finally {
         if (requestId === requestCounterRef.current) {
+          setAccountSyncSettled(true);
           setLoading(false);
           setRevalidating(false);
         }
@@ -378,6 +387,8 @@ export function CartProvider({ children }: CartProviderProps) {
         recordLoweredFromLines(response.data.lines, false);
         updateResolvedLines(response.data.lines);
         setAccountLoaded(true);
+        setAccountSyncSettled(true);
+        setMergeVersion((version) => version + 1);
         setLoadError(false);
         broadcastAccountSync(userId);
 
@@ -399,6 +410,7 @@ export function CartProvider({ children }: CartProviderProps) {
         setLoadError(true);
       } finally {
         if (requestId === requestCounterRef.current) {
+          setAccountSyncSettled(true);
           setLoading(false);
           setRevalidating(false);
         }
@@ -451,6 +463,7 @@ export function CartProvider({ children }: CartProviderProps) {
           preserveGuestCartOnSignOutRef.current = false;
           updateResolvedLines([]);
           setAccountLoaded(false);
+          setAccountSyncSettled(false);
           setLoweredNotices({});
           setAtLimitVariantId(null);
           void syncOrMergeAccountCart(activeUserId, true);
@@ -479,6 +492,7 @@ export function CartProvider({ children }: CartProviderProps) {
         }
         updateResolvedLines([]);
         setAccountLoaded(false);
+        setAccountSyncSettled(false);
         setLoweredNotices({});
         setAtLimitVariantId(null);
         setMergeAdjustments([]);
@@ -552,6 +566,18 @@ export function CartProvider({ children }: CartProviderProps) {
     quoteCurrentGuestCart,
     syncOrMergeAccountCart,
   ]);
+
+  const notifyCartChanged = useCallback(async (): Promise<void> => {
+    if (activeUserId !== null) {
+      await loadAccountCart(false);
+      broadcastAccountSync(activeUserId);
+      return;
+    }
+    await quoteCurrentGuestCart();
+  }, [activeUserId, loadAccountCart, quoteCurrentGuestCart]);
+
+  const accountReady =
+    !sessionLoading && (activeUserId === null || accountSyncSettled);
 
   const openDrawer = useCallback(
     (triggerEl?: HTMLElement | null) => {
@@ -1002,6 +1028,8 @@ export function CartProvider({ children }: CartProviderProps) {
     () => ({
       mode,
       hydrated,
+      accountReady,
+      mergeVersion,
       itemCount,
       lines,
       loading,
@@ -1019,6 +1047,7 @@ export function CartProvider({ children }: CartProviderProps) {
       openDrawer,
       closeDrawer,
       refreshCart,
+      notifyCartChanged,
       addItem,
       setItemQuantity,
       removeItem,
@@ -1028,6 +1057,8 @@ export function CartProvider({ children }: CartProviderProps) {
     [
       mode,
       hydrated,
+      accountReady,
+      mergeVersion,
       itemCount,
       lines,
       loading,
@@ -1045,6 +1076,7 @@ export function CartProvider({ children }: CartProviderProps) {
       openDrawer,
       closeDrawer,
       refreshCart,
+      notifyCartChanged,
       addItem,
       setItemQuantity,
       removeItem,

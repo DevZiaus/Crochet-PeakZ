@@ -17,10 +17,16 @@ export async function register(): Promise<void> {
     return;
   }
 
-  const [{ getWebAuthEnv }, { getTrustedProxyHops }] = await Promise.all([
+  const [
+    { getWebAuthEnv },
+    { getTrustedProxyHops },
+    { validateWebStripeEnvOnStartup },
+  ] = await Promise.all([
     import("./lib/auth/web-env"),
     import("./lib/auth/client-ip"),
+    import("./lib/checkout/env"),
   ]);
-  getWebAuthEnv();
+  const authEnv = getWebAuthEnv();
   getTrustedProxyHops();
+  validateWebStripeEnvOnStartup(process.env, authEnv.webAppUrl);
 }

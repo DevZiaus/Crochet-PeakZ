@@ -1,0 +1,147 @@
+import { resolveCancelReasonForStripeCanceled } from "../../domain/checkout/index.js";
+import {
+  confirmPayment,
+  type ConfirmPaymentDependencies,
+} from "./confirm-payment.js";
+
+/**
+ * Verifies, deduplicates, and dispatches an inbound Stripe webhook delivery.
+ *
+ * - Missing or invalid signature throws `WebhookSignatureError` (400, nothing written).
+ * - Duplicate processed events answer 200 without changes.
+ * - Unhandled event types, missing orders, and mismatches mark `processedAt`
+ *   and answer 200.
+ * - Transient processing errors propagate (500) leaving `processedAt` null so
+ *   Stripe retries cleanly.
+ */
+export async function handleStripeWebhook(
+  deps: ConfirmPaymentDependencies,
+  rawBody: Buffer,
+  signatureHeader: string,
+): Promise<{ received: true }> {
+  const event = deps.gateway.verifyWebhookEvent(rawBody, signatureHeader);
+  const now = deps.clock.now();
+
+  const claim = await deps.checkout.claimWebhookEvent({
+    eventId: event.id,
+    type: event.type,
+    now,
+  });
+
+  if (claim.status === "ALREADY_PROCESSED") {
+    deps.logger.info("checkout.webhook_duplicate_ignored", {
+      eventId: event.id,
+      type: event.type,
+    });
+    return { received: true };
+  }
+
+  const intent = event.paymentIntent;
+
+  if (event.type === "payment_intent.succeeded" && intent) {
+    const order = await deps.checkout.findOrderByProviderReferenceOrId(
+      intent.id,
+      intent.metadata["orderId"],
+    );
+
+    if (!order) {
+      deps.logger.warn("checkout.webhook_order_missing", {
+        eventId: event.id,
+        type: event.type,
+        paymentIntentId: intent.id,
+      });
+      await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+      return { received: true };
+    }
+
+    await confirmPayment(deps, {
+      orderId: order.id,
+      providerReference: intent.id,
+      amountReceivedMinor: intent.amountReceived,
+      currency: intent.currency,
+      source: "webhook",
+    });
+
+    await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+    return { received: true };
+  }
+
+  if (event.type === "payment_intent.payment_failed" && intent) {
+    const order = await deps.checkout.findOrderByProviderReferenceOrId(
+      intent.id,
+      intent.metadata["orderId"],
+    );
+
+    if (!order) {
+      deps.logger.warn("checkout.webhook_order_missing", {
+        eventId: event.id,
+        type: event.type,
+        paymentIntentId: intent.id,
+      });
+      await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+      return { received: true };
+    }
+
+    const updated = await deps.checkout.recordPaymentFailure({
+      providerReference: intent.id,
+      failureCode: intent.lastPaymentError?.code ?? null,
+      failureMessage:
+        intent.lastPaymentError?.message ?? "Your card could not be charged",
+      eventCreatedAt: event.createdAt,
+    });
+
+    deps.logger.info("checkout.webhook_payment_failed", {
+      eventId: event.id,
+      orderNumber: order.orderNumber,
+      paymentIntentId: intent.id,
+      applied: updated,
+      failureCode: intent.lastPaymentError?.code ?? null,
+    });
+
+    await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+    return { received: true };
+  }
+
+  if (event.type === "payment_intent.canceled" && intent) {
+    const order = await deps.checkout.findOrderByProviderReferenceOrId(
+      intent.id,
+      intent.metadata["orderId"],
+    );
+
+    if (!order) {
+      deps.logger.warn("checkout.webhook_order_missing", {
+        eventId: event.id,
+        type: event.type,
+        paymentIntentId: intent.id,
+      });
+      await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+      return { received: true };
+    }
+
+    if (order.orderStatus === "PENDING_PAYMENT") {
+      const reason = resolveCancelReasonForStripeCanceled(order.expiresAt, now);
+      const cancelled = await deps.checkout.cancelPendingOrderAndReleaseStock({
+        orderId: order.id,
+        reason,
+        now,
+      });
+      deps.logger.info("checkout.webhook_payment_canceled", {
+        eventId: event.id,
+        orderNumber: order.orderNumber,
+        paymentIntentId: intent.id,
+        reason,
+        cancelled,
+      });
+    }
+
+    await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+    return { received: true };
+  }
+
+  deps.logger.info("checkout.webhook_unhandled_event", {
+    eventId: event.id,
+    type: event.type,
+  });
+  await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+  return { received: true };
+}

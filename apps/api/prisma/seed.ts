@@ -408,24 +408,50 @@ async function main(): Promise<void> {
     `  Coupon: ${coupon.code} (${coupon.discountValue.toString()}% off)`,
   );
 
-  // Shipping zone
+  // Shipping zones
 
-  const existingZone = await prisma.shippingZone.findFirst({
-    where: { name: "Domestic BD" },
-  });
-  if (!existingZone) {
-    await prisma.shippingZone.create({
-      data: {
-        name: "Domestic BD",
-        countries: ["BD"],
-        baseRateBdt: 80.0,
-        baseRateUsd: 0.0,
-        perItemRateBdt: 20.0,
-        perItemRateUsd: 0.0,
-      },
+  const defaultZones = [
+    {
+      name: "Domestic BD",
+      countries: ["BD"],
+      baseRateBdt: 170.0,
+      baseRateUsd: 2.0,
+      perItemRateBdt: 0.0,
+      perItemRateUsd: 0.0,
+    },
+    {
+      name: "International",
+      countries: ["*"],
+      baseRateBdt: 2500.0,
+      baseRateUsd: 20.0,
+      perItemRateBdt: 0.0,
+      perItemRateUsd: 0.0,
+    },
+  ];
+
+  for (const zone of defaultZones) {
+    const existingZone = await prisma.shippingZone.findFirst({
+      where: { name: zone.name },
     });
+    if (existingZone) {
+      await prisma.shippingZone.update({
+        where: { id: existingZone.id },
+        data: {
+          countries: zone.countries,
+          baseRateBdt: zone.baseRateBdt,
+          baseRateUsd: zone.baseRateUsd,
+          perItemRateBdt: zone.perItemRateBdt,
+          perItemRateUsd: zone.perItemRateUsd,
+          isActive: true,
+        },
+      });
+    } else {
+      await prisma.shippingZone.create({
+        data: zone,
+      });
+    }
+    console.log(`  Shipping zone: ${zone.name}`);
   }
-  console.log("  Shipping zone: Domestic BD");
 
   // Store settings
 

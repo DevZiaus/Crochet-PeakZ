@@ -1,7 +1,7 @@
 import dotenv from "dotenv";
 import type { Router } from "express";
 import type { Server } from "node:http";
-import { createApp } from "./app.js";
+import { createApp, type CheckoutRouters } from "./app.js";
 import {
   getContactEmailStartupWarning,
   getTrustedProxyHops,
@@ -26,9 +26,22 @@ import { createAuthRouter } from "./presentation/auth/auth.routes.js";
 import { createCartRouter } from "./presentation/cart/cart.routes.js";
 import { createCatalogRouter } from "./presentation/catalog/catalog.routes.js";
 import { createContactRouter } from "./presentation/contact/contact.routes.js";
+import { createCheckoutRouter } from "./presentation/checkout/checkout.routes.js";
+import { createStripeWebhookRouter } from "./presentation/checkout/stripe-webhook.routes.js";
+import { createStripeTestSupportRouter } from "./presentation/checkout/test-support.routes.js";
 import { PrismaCartRepository } from "./infrastructure/database/cart.repository.js";
 import { PrismaCatalogRepository } from "./infrastructure/database/catalog.repository.js";
+import { PrismaCheckoutRepository } from "./infrastructure/database/checkout.repository.js";
 import { CloudinaryImageUrlResolver } from "./infrastructure/cloudinary/image-url-resolver.js";
+import { StripePaymentGateway } from "./infrastructure/payments/stripe-gateway.js";
+import { DisabledPaymentGateway } from "./infrastructure/payments/disabled-gateway.js";
+import { consoleCheckoutLogger } from "./infrastructure/payments/console-checkout-logger.js";
+import {
+  startOrderExpirySweep,
+  type OrderExpirySweepHandle,
+} from "./infrastructure/payments/expiry-sweep.js";
+import { FakeStripeGateway } from "./test-support/fake-stripe-gateway.js";
+import type { PaymentGateway } from "./application/checkout/ports.js";
 
 dotenv.config({ quiet: true });
 
@@ -39,7 +52,11 @@ dotenv.config({ quiet: true });
  * @param server HTTP server returned by `app.listen`.
  * @param database Database handle to close.
  */
-function installShutdownHandlers(server: Server, database: Database): void {
+function installShutdownHandlers(
+  server: Server,
+  database: Database,
+  expirySweep?: OrderExpirySweepHandle,
+): void {
   let shuttingDown = false;
 
   const shutdown = (signal: NodeJS.Signals): void => {
@@ -49,6 +66,7 @@ function installShutdownHandlers(server: Server, database: Database): void {
     shuttingDown = true;
 
     console.log(`[API] ${signal} received, shutting down gracefully`);
+    expirySweep?.stop();
 
     const forceExit = setTimeout(() => {
       console.error("[API] Graceful shutdown timed out, forcing exit");
@@ -105,6 +123,7 @@ async function main(): Promise<void> {
   const catalogRouter = buildCatalogRouter();
   const contactRouter = buildContactRouter();
   const cartRouter = buildCartRouter();
+  const { checkoutRouters, expirySweep } = buildCheckoutStack();
   const app = createApp(
     env,
     database.checkHealth,
@@ -112,7 +131,77 @@ async function main(): Promise<void> {
     catalogRouter,
     contactRouter,
     cartRouter,
+    checkoutRouters,
   );
+
+  /**
+   * Builds the checkout router, raw body Stripe webhook router, optional fake
+   * test events router, and starts the 60 second unpaid order expiry sweep.
+   */
+  function buildCheckoutStack(): {
+    checkoutRouters: CheckoutRouters;
+    expirySweep: OrderExpirySweepHandle;
+  } {
+    const checkoutRepo = new PrismaCheckoutRepository(database.client);
+    const imageUrls = new CloudinaryImageUrlResolver(env.cloudinaryCloudName);
+    const tokens = new JwtTokenService({
+      jwtSecret: env.jwtSecret,
+      refreshSecret: env.jwtRefreshSecret,
+    });
+
+    let gateway: PaymentGateway;
+    let fakeGateway: FakeStripeGateway | null = null;
+    if (env.stripe?.transport === "fake") {
+      fakeGateway = new FakeStripeGateway(env.stripe.webhookSecret);
+      gateway = fakeGateway;
+    } else if (env.stripe?.secretKey && env.stripe.webhookSecret) {
+      gateway = new StripePaymentGateway(
+        env.stripe.secretKey,
+        env.stripe.webhookSecret,
+      );
+    } else {
+      gateway = new DisabledPaymentGateway();
+    }
+
+    const checkoutDeps = {
+      checkout: checkoutRepo,
+      gateway,
+      imageUrls,
+      clock: systemClock,
+      logger: consoleCheckoutLogger,
+    };
+
+    const checkoutRouter = createCheckoutRouter({
+      checkout: checkoutDeps,
+      tokens,
+      proxySharedSecret: env.proxySharedSecret,
+      webAppUrl: env.webAppUrl,
+      trustedProxyHops,
+    });
+
+    const stripeWebhookRouter = createStripeWebhookRouter(checkoutDeps);
+
+    const stripeTestSupportRouter = fakeGateway
+      ? createStripeTestSupportRouter({
+          deps: checkoutDeps,
+          fakeGateway,
+          tokens,
+          proxySharedSecret: env.proxySharedSecret,
+          webAppUrl: env.webAppUrl,
+        })
+      : undefined;
+
+    const sweep = startOrderExpirySweep(checkoutDeps);
+
+    return {
+      checkoutRouters: {
+        checkoutRouter,
+        stripeWebhookRouter,
+        stripeTestSupportRouter,
+      },
+      expirySweep: sweep,
+    };
+  }
 
   /**
    * Builds the shopping cart router.
@@ -234,7 +323,7 @@ async function main(): Promise<void> {
     process.exit(1);
   });
 
-  installShutdownHandlers(server, database);
+  installShutdownHandlers(server, database, expirySweep);
 }
 
 main().catch((error: unknown) => {

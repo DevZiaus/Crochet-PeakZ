@@ -297,7 +297,10 @@ describe("Shopping cart UI and provider integration", () => {
     expect(
       screen.getByText("Remove unavailable items to continue"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Checkout is coming soon")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Checkout is coming soon"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Checkout" })).toBeDisabled();
 
     // Accessible item-specific stepper and remove controls (AC-17)
     expect(

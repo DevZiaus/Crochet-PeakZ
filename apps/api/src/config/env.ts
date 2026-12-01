@@ -1,4 +1,4 @@
-import { DEFAULT_CONTACT_EMAIL } from "@crochet-peakz/shared";
+import { DEFAULT_CONTACT_EMAIL, type PaymentMode } from "@crochet-peakz/shared";
 
 /**
  * Runtime configuration for the API.
@@ -16,6 +16,19 @@ export type TrustProxy = boolean | number | string;
 
 /** Contact form delivery transport mode (`"log"` is test-only). */
 export type ContactEmailTransportMode = "resend" | "log";
+
+/** Stripe payment gateway transport mode (`"fake"` is test-only). */
+export type StripeTransportMode = "stripe" | "fake";
+
+/** Validated Stripe runtime configuration. */
+export interface StripeConfig {
+  /** Stripe secret key (`sk_test_...` or `sk_live_...`), or null when unset/placeholder outside production. */
+  secretKey: string | null;
+  /** Stripe webhook signing secret (`whsec_...`), or null when unset/placeholder outside production. */
+  webhookSecret: string | null;
+  /** Transport mode (`"fake"` is rejected when `NODE_ENV=production`). */
+  transport: StripeTransportMode;
+}
 
 /** Optional endpoint overrides used to point a provider at a local mock. */
 export interface OAuthEndpointsConfig {
@@ -71,6 +84,8 @@ export interface ApiEnv {
   contactEmailTransport: ContactEmailTransportMode;
   /** Cloudinary cloud name used to build public delivery URLs. */
   cloudinaryCloudName: string;
+  /** Stripe gateway credentials and test-only transport override. */
+  stripe?: StripeConfig | undefined;
 }
 
 const DEFAULT_PORT = 4000;
@@ -153,7 +168,96 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): ApiEnv {
       nodeEnv,
     ),
     cloudinaryCloudName: parseCredential(source, "CLOUDINARY_CLOUD_NAME"),
+    stripe: parseStripeConfig(source, nodeEnv),
   };
+}
+
+/**
+ * Resolves the active API payment mode from parsed Stripe configuration.
+ *
+ * @param stripe Parsed Stripe configuration (defaults to disabled when omitted).
+ * @returns Active payment mode (`"fake"`, `"stripe"`, or `"disabled"`).
+ */
+export function resolveApiPaymentMode(
+  stripe: StripeConfig | undefined,
+): PaymentMode {
+  if (!stripe) {
+    return "disabled";
+  }
+  if (stripe.transport === "fake") {
+    return "fake";
+  }
+  if (stripe.secretKey && stripe.webhookSecret) {
+    return "stripe";
+  }
+  return "disabled";
+}
+
+function parseStripeConfig(
+  source: NodeJS.ProcessEnv,
+  nodeEnv: NodeEnv,
+): StripeConfig {
+  const transport = parseStripeTransport(source["STRIPE_TRANSPORT"], nodeEnv);
+  const secretKey = parseStripeCredential(source, "STRIPE_SECRET_KEY", nodeEnv);
+  const webhookSecret = parseStripeCredential(
+    source,
+    "STRIPE_WEBHOOK_SECRET",
+    nodeEnv,
+  );
+
+  return {
+    secretKey,
+    webhookSecret,
+    transport,
+  };
+}
+
+function parseStripeTransport(
+  value: string | undefined,
+  nodeEnv: NodeEnv,
+): StripeTransportMode {
+  const raw = value?.trim();
+  if (!raw) {
+    return "stripe";
+  }
+
+  const normalized = raw.toLowerCase();
+  if (normalized === "stripe") {
+    return "stripe";
+  }
+  if (normalized === "fake") {
+    if (nodeEnv === "production") {
+      throw new Error(
+        "STRIPE_TRANSPORT=fake is a test-only override and cannot be set when NODE_ENV=production.",
+      );
+    }
+    return "fake";
+  }
+
+  throw new Error(
+    `Invalid STRIPE_TRANSPORT "${raw}". Expected stripe or fake.`,
+  );
+}
+
+function parseStripeCredential(
+  source: NodeJS.ProcessEnv,
+  name: string,
+  nodeEnv: NodeEnv,
+): string | null {
+  const value = source[name]?.trim();
+  const isMissingOrPlaceholder =
+    !value || PLACEHOLDER_PATTERN.test(value) || value === "...";
+
+  if (isMissingOrPlaceholder) {
+    if (nodeEnv === "production") {
+      throw new Error(
+        `Missing required environment variable: ${name}. Set a real value in production.`,
+      );
+    }
+    return null;
+  }
+
+  return value;
 }
 
 const PLACEHOLDER_PATTERN =

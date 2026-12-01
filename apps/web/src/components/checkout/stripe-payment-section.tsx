@@ -1,0 +1,233 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Elements,
+  PaymentElement,
+  useElements,
+  useStripe,
+} from "@stripe/react-stripe-js";
+import { loadStripe } from "@stripe/stripe-js/pure";
+import type { Stripe, StripeElementsOptionsMode } from "@stripe/stripe-js";
+import { useTheme } from "next-themes";
+import { AlertCircle, Loader2, Lock } from "lucide-react";
+import type {
+  CheckoutOrderCreateResponseDto,
+  CurrencyCode,
+} from "@crochet-peakz/shared";
+import { Button } from "@/components/ui/button";
+import { buildStripeAppearance } from "@/lib/checkout/appearance";
+
+const stripePromiseCache = new Map<string, Promise<Stripe | null>>();
+
+function getStripePromise(publishableKey: string): Promise<Stripe | null> {
+  let promise = stripePromiseCache.get(publishableKey);
+  if (!promise) {
+    promise = loadStripe(publishableKey);
+    stripePromiseCache.set(publishableKey, promise);
+  }
+  return promise;
+}
+
+/** Props for {@link StripePaymentSection}. */
+export interface StripePaymentSectionProps {
+  publishableKey: string;
+  amountMinor: number;
+  currency: CurrencyCode;
+  payLabel: string;
+  disabled: boolean;
+  onBeforeSubmit: () => boolean;
+  onCreateOrder: () => Promise<CheckoutOrderCreateResponseDto | null>;
+  onConfirmedWithoutRedirect: (orderNumber: string) => void;
+}
+
+interface InnerStripePaymentFormProps {
+  amountMinor: number;
+  currency: CurrencyCode;
+  payLabel: string;
+  disabled: boolean;
+  isDark: boolean;
+  onBeforeSubmit: () => boolean;
+  onCreateOrder: () => Promise<CheckoutOrderCreateResponseDto | null>;
+  onConfirmedWithoutRedirect: (orderNumber: string) => void;
+}
+
+function InnerStripePaymentForm({
+  amountMinor,
+  currency,
+  payLabel,
+  disabled,
+  isDark,
+  onBeforeSubmit,
+  onCreateOrder,
+  onConfirmedWithoutRedirect,
+}: InnerStripePaymentFormProps) {
+  const stripe = useStripe();
+  const elements = useElements();
+  const [submitting, setSubmitting] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+  const lastUpdatedRef = useRef<string>("");
+
+  useEffect(() => {
+    if (!elements) {
+      return;
+    }
+    const allowedPaymentMethodTypes =
+      currency === "USD" ? ["card", "link"] : ["card"];
+    const signature = `${String(amountMinor)}:${currency}:${String(isDark)}`;
+    if (lastUpdatedRef.current === signature) {
+      return;
+    }
+    lastUpdatedRef.current = signature;
+    void elements.update({
+      amount: amountMinor,
+      currency: currency.toLowerCase(),
+      allowedPaymentMethodTypes,
+      appearance: buildStripeAppearance(isDark),
+    });
+  }, [amountMinor, currency, elements, isDark]);
+
+  async function handlePay(): Promise<void> {
+    if (submitting || disabled) {
+      return;
+    }
+
+    setPaymentError(null);
+
+    if (!onBeforeSubmit()) {
+      return;
+    }
+
+    if (!stripe || !elements) {
+      setPaymentError("Payment form is still loading. Try again in a moment.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const submitResult = await elements.submit();
+      if (submitResult.error) {
+        setPaymentError(
+          submitResult.error.message ??
+            "Check your payment details and try again.",
+        );
+        return;
+      }
+
+      const created = await onCreateOrder();
+      if (!created) {
+        return;
+      }
+
+      const returnUrl = `${window.location.origin}/checkout/complete?order=${encodeURIComponent(created.orderNumber)}`;
+
+      const confirmResult = await stripe.confirmPayment({
+        elements,
+        clientSecret: created.clientSecret,
+        confirmParams: {
+          return_url: returnUrl,
+        },
+        redirect: "if_required",
+      });
+
+      if (confirmResult.error) {
+        setPaymentError(
+          confirmResult.error.message ??
+            "Your payment could not be completed. Try again.",
+        );
+        return;
+      }
+
+      onConfirmedWithoutRedirect(created.orderNumber);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-lg border border-border bg-surface p-4">
+        <PaymentElement options={{ layout: "tabs" }} />
+      </div>
+
+      {paymentError ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-destructive bg-destructive/10 p-3.5 text-sm text-destructive"
+        >
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{paymentError}</span>
+        </div>
+      ) : null}
+
+      <Button
+        type="button"
+        disabled={disabled || submitting || !stripe || !elements}
+        aria-busy={submitting || undefined}
+        onClick={() => {
+          void handlePay();
+        }}
+        className="min-h-[44px] w-full text-base font-medium"
+      >
+        {submitting ? (
+          <>
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            <span>Processing...</span>
+          </>
+        ) : (
+          <>
+            <Lock className="size-4" aria-hidden="true" />
+            <span>{payLabel}</span>
+          </>
+        )}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Renders Stripe's deferred mode `<Elements>` provider and `<PaymentElement>`,
+ * keeping amount, currency, allowed payment method types, and theme tokens
+ * synced without unmounting on country or currency changes (AC-6, AC-7, AC-18).
+ */
+export function StripePaymentSection({
+  publishableKey,
+  amountMinor,
+  currency,
+  payLabel,
+  disabled,
+  onBeforeSubmit,
+  onCreateOrder,
+  onConfirmedWithoutRedirect,
+}: StripePaymentSectionProps) {
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
+  const stripePromise = useMemo(
+    () => getStripePromise(publishableKey),
+    [publishableKey],
+  );
+
+  // Initial options seed `<Elements>` once; subsequent updates flow through `elements.update`.
+  const [initialOptions] = useState<StripeElementsOptionsMode>(() => ({
+    mode: "payment",
+    amount: amountMinor,
+    currency: currency.toLowerCase(),
+    allowedPaymentMethodTypes: currency === "USD" ? ["card", "link"] : ["card"],
+    appearance: buildStripeAppearance(isDark),
+  }));
+
+  return (
+    <Elements stripe={stripePromise} options={initialOptions}>
+      <InnerStripePaymentForm
+        amountMinor={amountMinor}
+        currency={currency}
+        payLabel={payLabel}
+        disabled={disabled}
+        isDark={isDark}
+        onBeforeSubmit={onBeforeSubmit}
+        onCreateOrder={onCreateOrder}
+        onConfirmedWithoutRedirect={onConfirmedWithoutRedirect}
+      />
+    </Elements>
+  );
+}

@@ -144,7 +144,11 @@ function AccountMenu() {
               />
             ) : null}
             <AvatarFallback aria-hidden="true">
-              {initials(user.name)}
+              <span
+                aria-hidden="true"
+                data-initials={initials(user.name)}
+                className="before:content-[attr(data-initials)]"
+              />
             </AvatarFallback>
           </Avatar>
         </Button>

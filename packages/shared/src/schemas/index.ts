@@ -4,7 +4,9 @@ import {
   UserRole,
   ProductType,
   OrderStatus,
+  OrderCancelReason,
   PaymentStatus,
+  PaymentAttemptStatus,
   PaymentGateway,
   DiscountType,
   AddressType,
@@ -102,4 +104,25 @@ export const commissionStatusSchema = z.enum([
   CommissionStatus.IN_PRODUCTION,
   CommissionStatus.COMPLETED,
   CommissionStatus.CANCELLED,
+]);
+
+/**
+ * Zod schema for validating order cancellation reasons.
+ * Mirrors the Prisma `OrderCancelReason` enum.
+ */
+export const orderCancelReasonSchema = z.enum([
+  OrderCancelReason.EXPIRED,
+  OrderCancelReason.REPLACED,
+  OrderCancelReason.PAYMENT_FAILED,
+]);
+
+/**
+ * Zod schema for validating payment attempt statuses.
+ * Mirrors the Prisma `PaymentAttemptStatus` enum.
+ */
+export const paymentAttemptStatusSchema = z.enum([
+  PaymentAttemptStatus.PENDING,
+  PaymentAttemptStatus.SUCCEEDED,
+  PaymentAttemptStatus.FAILED,
+  PaymentAttemptStatus.CANCELLED,
 ]);

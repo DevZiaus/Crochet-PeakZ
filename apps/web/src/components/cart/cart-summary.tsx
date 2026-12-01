@@ -8,6 +8,7 @@ import {
   type CurrencyCode,
 } from "@crochet-peakz/shared";
 import { formatPrice } from "@/components/price-display";
+import { useOptionalCart } from "@/components/cart/cart-provider";
 import { Button } from "@/components/ui/button";
 
 /** Props for {@link CartSummary}. */
@@ -32,10 +33,14 @@ export function CartSummary({
   surface,
   onViewCart,
 }: CartSummaryProps) {
+  const cart = useOptionalCart();
   const subtotal = calculateCartSubtotal(lines, currency);
   const hasBlockingItems = lines.some(
     (line) => line.status === "OUT_OF_STOCK" || line.status === "UNAVAILABLE",
   );
+  const canCheckout = lines.length > 0 && !hasBlockingItems;
+  const checkoutHref =
+    cart?.mode === "account" ? "/checkout" : "/login?next=%2Fcheckout";
 
   return (
     <div className="space-y-4">
@@ -67,13 +72,17 @@ export function CartSummary({
           </p>
         ) : null}
 
-        <Button type="button" disabled className="min-h-[44px] w-full">
-          Checkout
-        </Button>
-
-        <p className="text-center text-xs text-muted-foreground">
-          Checkout is coming soon
-        </p>
+        {canCheckout ? (
+          <Button asChild className="min-h-[44px] w-full">
+            <Link href={checkoutHref} onClick={onViewCart}>
+              Checkout
+            </Link>
+          </Button>
+        ) : (
+          <Button type="button" disabled className="min-h-[44px] w-full">
+            Checkout
+          </Button>
+        )}
 
         {surface === "drawer" ? (
           <Button asChild variant="outline" className="min-h-[44px] w-full">

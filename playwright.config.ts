@@ -63,16 +63,22 @@ export default defineConfig({
       stderr: "pipe",
       env: {
         CONTACT_EMAIL_TRANSPORT: "log",
+        STRIPE_TRANSPORT: "fake",
       },
     },
     {
       command:
         "npm run build:shared && npm run build --workspace=@crochet-peakz/web && npm run start --workspace=@crochet-peakz/web",
       url: "http://localhost:3000/health",
-      reuseExistingServer: !process.env["CI"],
+      // Never reuse a running dev web server so `STRIPE_TRANSPORT=fake` is
+      // always active for `/api/checkout/test-events`.
+      reuseExistingServer: false,
       timeout: 180_000,
       stdout: "ignore",
       stderr: "pipe",
+      env: {
+        STRIPE_TRANSPORT: "fake",
+      },
     },
   ],
 });

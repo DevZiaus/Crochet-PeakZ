@@ -23,6 +23,8 @@ const NOINDEX_PATHS = new Set([
   "/reset-password",
   "/auth/callback",
   "/cart",
+  "/checkout",
+  "/checkout/complete",
 ]);
 
 /** What the admin guard decided, and the cookies to relay either way. */
@@ -53,23 +55,22 @@ function isAdminPath(pathname: string): boolean {
   return pathname === "/admin" || pathname.startsWith("/admin/");
 }
 
+function isCheckoutPath(pathname: string): boolean {
+  return pathname === "/checkout" || pathname === "/checkout/complete";
+}
+
 /**
- * Rejects a caller who may not open the admin area.
+ * Rejects a caller who may not open a protected route (`/admin` or `/checkout`).
  *
- * This runs before the route renders, which is the only way to keep admin
- * markup out of the response. A server layout that redirects is too late: Next
- * renders the page alongside it, so the markup is already in the payload.
- *
- * The role is read from the API, not from the access token, so a role removed
- * in the database takes effect on the next request. A caller has to send a
- * session cookie to be considered at all, and anything the API cannot confirm
- * fails closed to the sign in screen.
- *
- * @param request Incoming admin request.
- * @returns The rejection (a redirect, or null to continue) and the auth
- *   cookies to relay, including a rotated access cookie for the render.
+ * When `requireAdmin` is true, only `ADMIN` accounts may proceed; otherwise any
+ * authenticated session (customer or admin) may proceed. Expired access cookies
+ * rotate once transparently via `/auth/refresh` so server renders see a valid
+ * cookie on the same request.
  */
-async function guardAdminPath(request: NextRequest): Promise<GuardResult> {
+async function guardProtectedPath(
+  request: NextRequest,
+  requireAdmin: boolean,
+): Promise<GuardResult> {
   const env = getWebAuthEnv();
   const nextPath = `${request.nextUrl.pathname}${request.nextUrl.search}`;
   const signIn = NextResponse.redirect(
@@ -89,9 +90,6 @@ async function guardAdminPath(request: NextRequest): Promise<GuardResult> {
   let answer = await fetchRole(cookieHeader, env, clientIp);
 
   if (!answer && request.cookies.has(REFRESH_COOKIE)) {
-    // The access cookie has a short life. Refresh it once with the long lived
-    // cookie, then judge the role from the retried answer. This is what lets an
-    // open admin tab reload after the access token expires (AC-5).
     const refreshed = await refreshAccessCookie(cookieHeader, env, clientIp);
     setCookies = refreshed.setCookies;
 
@@ -105,7 +103,7 @@ async function guardAdminPath(request: NextRequest): Promise<GuardResult> {
     return { rejection: signIn, setCookies };
   }
 
-  if (answer.role !== "ADMIN") {
+  if (requireAdmin && answer.role !== "ADMIN") {
     return {
       rejection: NextResponse.redirect(new URL("/", request.url)),
       setCookies,
@@ -220,8 +218,8 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   const pathname = request.nextUrl.pathname.replace(/\/+$/, "") || "/";
   let guard: GuardResult = { rejection: null, setCookies: [] };
 
-  if (isAdminPath(pathname)) {
-    guard = await guardAdminPath(request);
+  if (isAdminPath(pathname) || isCheckoutPath(pathname)) {
+    guard = await guardProtectedPath(request, isAdminPath(pathname));
 
     if (guard.rejection) {
       for (const cookie of guard.setCookies) {
@@ -268,6 +266,8 @@ export const config = {
     "/reset-password",
     "/auth/callback",
     "/cart",
+    "/checkout",
+    "/checkout/:path*",
     "/admin",
     "/admin/:path*",
   ],

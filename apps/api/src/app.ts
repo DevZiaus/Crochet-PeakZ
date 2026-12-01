@@ -4,6 +4,16 @@ import type { ApiEnv } from "./config/env.js";
 import { createHealthRouter } from "./presentation/routes/health.routes.js";
 import { errorHandler } from "./presentation/middleware/errorHandler.js";
 
+/** Optional checkout and payment routers wired into Express. */
+export interface CheckoutRouters {
+  /** Session and proxy guarded `/api/checkout` router. */
+  checkoutRouter?: Router | undefined;
+  /** Raw body `/api/webhooks` router (mounted before `express.json`). */
+  stripeWebhookRouter?: Router | undefined;
+  /** Test only `/api/test-support/stripe` router (mounted only in fake transport). */
+  stripeTestSupportRouter?: Router | undefined;
+}
+
 /**
  * Creates and configures the Express application.
  *
@@ -15,6 +25,8 @@ import { errorHandler } from "./presentation/middleware/errorHandler.js";
  * @param authRouter Auth router, wired with its repositories and ports.
  * @param catalogRouter Public catalog router.
  * @param contactRouter Public contact form router.
+ * @param cartRouter Shopping cart router.
+ * @param checkoutRouters Checkout, Stripe webhook, and optional test routers.
  * @returns Configured Express application.
  */
 export function createApp(
@@ -24,6 +36,7 @@ export function createApp(
   catalogRouter?: Router,
   contactRouter?: Router,
   cartRouter?: Router,
+  checkoutRouters?: CheckoutRouters,
 ): express.Application {
   const app = express();
 
@@ -33,6 +46,11 @@ export function createApp(
     app.set("trust proxy", env.trustProxy);
   }
 
+  // Raw body Stripe webhooks MUST mount before `express.json()` consumes the stream.
+  if (checkoutRouters?.stripeWebhookRouter) {
+    app.use("/api/webhooks", checkoutRouters.stripeWebhookRouter);
+  }
+
   app.use(
     cors({
       origin: env.corsOrigins,
@@ -40,6 +58,8 @@ export function createApp(
     }),
   );
   app.use("/api/cart", express.json({ limit: "16kb" }));
+  app.use("/api/checkout", express.json({ limit: "16kb" }));
+  app.use("/api/test-support/stripe", express.json({ limit: "16kb" }));
   app.use(express.json({ limit: "1mb" }));
 
   app.use("/api", createHealthRouter({ checkDatabase }));
@@ -50,6 +70,17 @@ export function createApp(
 
   if (cartRouter) {
     app.use("/api/cart", cartRouter);
+  }
+
+  if (checkoutRouters?.checkoutRouter) {
+    app.use("/api/checkout", checkoutRouters.checkoutRouter);
+  }
+
+  if (checkoutRouters?.stripeTestSupportRouter) {
+    app.use(
+      "/api/test-support/stripe",
+      checkoutRouters.stripeTestSupportRouter,
+    );
   }
 
   if (catalogRouter) {

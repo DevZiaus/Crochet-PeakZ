@@ -3,6 +3,7 @@ import {
   getContactEmailStartupWarning,
   getTrustedProxyHops,
   loadEnv,
+  resolveApiPaymentMode,
 } from "./env.js";
 
 /** Minimal environment that satisfies every required value. */
@@ -323,5 +324,101 @@ describe("loadEnv CONTACT_EMAIL_TRANSPORT", () => {
         CONTACT_EMAIL_TRANSPORT: "smtp",
       }),
     ).toThrow(/Invalid CONTACT_EMAIL_TRANSPORT/);
+  });
+});
+
+describe("loadEnv Stripe configuration", () => {
+  it("treats blank or placeholder Stripe keys as disabled outside production", () => {
+    const unsetEnv = loadEnv(baseEnv);
+    expect(unsetEnv.stripe).toEqual({
+      secretKey: null,
+      webhookSecret: null,
+      transport: "stripe",
+    });
+    expect(resolveApiPaymentMode(unsetEnv.stripe)).toBe("disabled");
+
+    const placeholderEnv = loadEnv({
+      ...baseEnv,
+      STRIPE_SECRET_KEY: "...",
+      STRIPE_WEBHOOK_SECRET: "change-me",
+    });
+    expect(placeholderEnv.stripe).toEqual({
+      secretKey: null,
+      webhookSecret: null,
+      transport: "stripe",
+    });
+    expect(resolveApiPaymentMode(placeholderEnv.stripe)).toBe("disabled");
+  });
+
+  it("enables stripe mode when both keys are non placeholder values", () => {
+    const env = loadEnv({
+      ...baseEnv,
+      STRIPE_SECRET_KEY: "sk_test_real_key_value",
+      STRIPE_WEBHOOK_SECRET: "whsec_real_secret_value",
+    });
+    expect(env.stripe).toEqual({
+      secretKey: "sk_test_real_key_value",
+      webhookSecret: "whsec_real_secret_value",
+      transport: "stripe",
+    });
+    expect(resolveApiPaymentMode(env.stripe)).toBe("stripe");
+  });
+
+  it("accepts STRIPE_TRANSPORT=fake outside production", () => {
+    const env = loadEnv({
+      ...baseEnv,
+      STRIPE_TRANSPORT: "fake",
+    });
+    expect(env.stripe?.transport).toBe("fake");
+    expect(resolveApiPaymentMode(env.stripe)).toBe("fake");
+  });
+
+  it("rejects STRIPE_TRANSPORT=fake in production", () => {
+    expect(() =>
+      loadEnv({
+        ...baseEnv,
+        NODE_ENV: "production",
+        STRIPE_TRANSPORT: "fake",
+        STRIPE_SECRET_KEY: "sk_live_real_key",
+        STRIPE_WEBHOOK_SECRET: "whsec_live_secret",
+      }),
+    ).toThrow(/STRIPE_TRANSPORT=fake/);
+  });
+
+  it("requires real Stripe keys in production", () => {
+    expect(() =>
+      loadEnv({
+        ...baseEnv,
+        NODE_ENV: "production",
+        STRIPE_SECRET_KEY: "...",
+        STRIPE_WEBHOOK_SECRET: "whsec_live_secret",
+      }),
+    ).toThrow(/STRIPE_SECRET_KEY/);
+
+    expect(() =>
+      loadEnv({
+        ...baseEnv,
+        NODE_ENV: "production",
+        STRIPE_SECRET_KEY: "sk_live_real_key",
+        STRIPE_WEBHOOK_SECRET: "",
+      }),
+    ).toThrow(/STRIPE_WEBHOOK_SECRET/);
+
+    const prod = loadEnv({
+      ...baseEnv,
+      NODE_ENV: "production",
+      STRIPE_SECRET_KEY: "sk_live_real_key",
+      STRIPE_WEBHOOK_SECRET: "whsec_live_secret",
+    });
+    expect(resolveApiPaymentMode(prod.stripe)).toBe("stripe");
+  });
+
+  it("rejects unknown STRIPE_TRANSPORT values", () => {
+    expect(() =>
+      loadEnv({
+        ...baseEnv,
+        STRIPE_TRANSPORT: "sandbox",
+      }),
+    ).toThrow(/Invalid STRIPE_TRANSPORT/);
   });
 });
