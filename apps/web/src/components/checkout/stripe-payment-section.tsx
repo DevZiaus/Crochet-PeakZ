@@ -139,6 +139,10 @@ function InnerStripePaymentForm({
       }
 
       onConfirmedWithoutRedirect(created.orderNumber);
+    } catch {
+      setPaymentError(
+        "We could not complete your payment right now. Please try again.",
+      );
     } finally {
       setSubmitting(false);
     }

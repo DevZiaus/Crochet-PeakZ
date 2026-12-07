@@ -34,6 +34,32 @@ async function switchToDarkTheme(page: Page, isMobile: boolean): Promise<void> {
   await page.getByRole("button", { name: "Switch to dark mode" }).click();
 }
 
+async function switchCurrency(
+  page: Page,
+  isMobile: boolean,
+  target: "BDT" | "USD",
+): Promise<void> {
+  const optionName =
+    target === "USD" ? "$ USD, US dollars" : "৳ BDT, Bangladeshi taka";
+
+  if (isMobile) {
+    await page.getByRole("button", { name: "Open menu" }).click();
+    const navDrawer = page.getByRole("dialog", { name: "Mobile navigation" });
+    await expect(navDrawer).toBeVisible();
+    await navDrawer.getByRole("radio", { name: optionName }).click();
+    await expect(
+      navDrawer.getByRole("radio", { name: optionName }),
+    ).toBeChecked();
+    await navDrawer.getByRole("button", { name: "Close menu" }).click();
+    await expect(navDrawer).toBeHidden();
+    return;
+  }
+
+  const triggerName = target === "USD" ? "Currency: ৳ BDT" : "Currency: $ USD";
+  await page.getByRole("button", { name: triggerName }).click();
+  await page.getByRole("menuitemradio", { name: optionName }).click();
+}
+
 async function runAxeAudit(page: Page): Promise<void> {
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
@@ -119,12 +145,47 @@ test.describe("checkout and Stripe payment end to end", () => {
       page.getByRole("button", { name: /Pay ৳4,300/ }),
     ).toBeVisible();
 
-    // Switch back to Bangladesh -> Domestic BD ৳170.
+    // 5b. Switch currency from BDT to USD through the real header / mobile drawer control
+    // without a page reload, verifying USD shipping, line totals, grand total, and Pay label (AC-6).
+    await page.evaluate(() => {
+      (
+        globalThis as unknown as { cpCheckoutNoReload?: boolean }
+      ).cpCheckoutNoReload = true;
+    });
+    await switchCurrency(page, isMobile, "USD");
+    const summarySection = page.locator(
+      'section[aria-labelledby="checkout-summary-heading"]',
+    );
+    const shippingSection = page.locator(
+      'section[aria-labelledby="checkout-shipping-heading"]',
+    );
+    await expect(shippingSection.getByText("$20.00")).toBeVisible();
+    await expect(summarySection.getByText("$22.00").first()).toBeVisible();
+    await expect(summarySection.getByText("$42.00")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Pay \$42\.00/ }),
+    ).toBeVisible();
+
+    // Switch back to Bangladesh in USD -> Domestic BD $2.00, grand total $24.00.
     await page.getByLabel(/Country/).selectOption("BD");
     await expect(page.getByText("Domestic BD")).toBeVisible();
+    await expect(shippingSection.getByText("$2.00")).toBeVisible();
+    await expect(summarySection.getByText("$24.00")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Pay \$24\.00/ }),
+    ).toBeVisible();
+
+    // Switch back to BDT -> Domestic BD ৳170, grand total ৳1,970, still without a reload.
+    await switchCurrency(page, isMobile, "BDT");
     await expect(
       page.getByRole("button", { name: /Pay ৳1,970/ }),
     ).toBeVisible();
+    const stayedWithoutReload = await page.evaluate(
+      () =>
+        (globalThis as unknown as { cpCheckoutNoReload?: boolean })
+          .cpCheckoutNoReload === true,
+    );
+    expect(stayedWithoutReload).toBe(true);
 
     // 6. Fill shipping address and notes (AC-4).
     await page.getByLabel(/Full name/).fill("Nadia Rahman");

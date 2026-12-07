@@ -9,9 +9,10 @@ import { defineConfig, devices } from "@playwright/test";
  * auth calls to the real Express API. `webServer` builds and starts both, so a
  * single `npx playwright test` is enough from a clean checkout. The API is
  * expected to have a reachable PostgreSQL database, the same one `npm run dev`
- * uses. A web server already answering on port 3000 is reused; the API is always
- * built and started, so the suite stops if a `npm run dev` API holds port 4000.
- * That is what guarantees the `CONTACT_EMAIL_TRANSPORT=log` override below.
+ * uses. Both the web and API servers are always built and started fresh
+ * (`reuseExistingServer: false`), so the suite stops if `npm run dev` holds
+ * port 3000 or 4000. That guarantees the `CONTACT_EMAIL_TRANSPORT=log` and
+ * `STRIPE_TRANSPORT=fake` overrides below always take effect.
  */
 export default defineConfig({
   testDir: "./e2e",

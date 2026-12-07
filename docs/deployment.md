@@ -368,6 +368,8 @@ web server forwards them to `API_INTERNAL_URL` with the shared secret.
    - `payment_intent.succeeded`
    - `payment_intent.payment_failed`
    - `payment_intent.canceled`
+   - `refund.updated`
+   - `refund.failed`
 3. Copy the signing secret (`whsec_...`) into `STRIPE_WEBHOOK_SECRET`.
 4. Pin your Stripe account API version to match the installed SDK (`2026-11-18.endive`).
 5. For Apple Pay and Google Pay, enable both wallets in **Stripe Dashboard → Settings → Payment methods** and register your storefront domain for Apple Pay domain verification (serve the verification file at `/.well-known/apple-developer-merchantid-domain-association`).

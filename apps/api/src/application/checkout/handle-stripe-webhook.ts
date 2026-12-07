@@ -1,4 +1,7 @@
-import { resolveCancelReasonForStripeCanceled } from "../../domain/checkout/index.js";
+import {
+  mapGatewayRefundStatus,
+  resolveCancelReasonForStripeCanceled,
+} from "../../domain/checkout/index.js";
 import {
   confirmPayment,
   type ConfirmPaymentDependencies,
@@ -124,6 +127,7 @@ export async function handleStripeWebhook(
         orderId: order.id,
         reason,
         now,
+        expectedProviderReference: intent.id,
       });
       deps.logger.info("checkout.webhook_payment_canceled", {
         eventId: event.id,
@@ -131,6 +135,75 @@ export async function handleStripeWebhook(
         paymentIntentId: intent.id,
         reason,
         cancelled,
+      });
+    }
+
+    await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+    return { received: true };
+  }
+
+  const refund = event.refund;
+  if (
+    (event.type === "refund.updated" ||
+      event.type === "refund.failed" ||
+      event.type === "charge.refund.updated") &&
+    refund
+  ) {
+    const match = await deps.checkout.findOrderByRefundIdOrProviderReference(
+      refund.id,
+      refund.paymentIntentId,
+    );
+
+    if (!match) {
+      deps.logger.warn("checkout.webhook_order_missing", {
+        eventId: event.id,
+        type: event.type,
+        refundId: refund.id,
+        paymentIntentId: refund.paymentIntentId,
+      });
+      await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+      return { received: true };
+    }
+
+    const refundStatus = mapGatewayRefundStatus(refund.status);
+    const updated = await deps.checkout.recordLateSuccessRefundState({
+      orderId: match.order.id,
+      providerReference: match.providerReference,
+      refundId: refund.id,
+      refundStatus,
+      refundFailureReason: refund.failureReason,
+      now: deps.clock.now(),
+    });
+
+    if (refundStatus === "FAILED" || refundStatus === "CANCELED") {
+      deps.logger.error("checkout.webhook_refund_failed", {
+        eventId: event.id,
+        type: event.type,
+        orderNumber: updated.order.orderNumber,
+        paymentIntentId: match.providerReference,
+        refundId: refund.id,
+        refundStatus,
+        failureReason: refund.failureReason,
+        applied: updated.applied,
+      });
+    } else if (refundStatus === "SUCCEEDED") {
+      deps.logger.info("checkout.webhook_refund_succeeded", {
+        eventId: event.id,
+        type: event.type,
+        orderNumber: updated.order.orderNumber,
+        paymentIntentId: match.providerReference,
+        refundId: refund.id,
+        applied: updated.applied,
+      });
+    } else {
+      deps.logger.info("checkout.webhook_refund_pending", {
+        eventId: event.id,
+        type: event.type,
+        orderNumber: updated.order.orderNumber,
+        paymentIntentId: match.providerReference,
+        refundId: refund.id,
+        gatewayStatus: refund.status,
+        applied: updated.applied,
       });
     }
 

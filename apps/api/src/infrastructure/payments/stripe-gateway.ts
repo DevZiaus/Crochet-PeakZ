@@ -9,20 +9,46 @@ import type {
   PaymentGateway,
   PaymentIntentSnapshot,
   PaymentIntentStatus,
+  RefundSnapshot,
   VerifiedWebhookEvent,
 } from "../../application/checkout/ports.js";
-import type { CheckoutCurrency } from "../../domain/checkout/index.js";
+import type { CheckoutGatewayRefundStatus } from "../../domain/checkout/index.js";
 
 /** Pinned Stripe API version matching the installed `stripe` SDK. */
 export const PINNED_STRIPE_API_VERSION: Stripe.LatestApiVersion =
   "2026-11-18.endive";
 
-function toCheckoutCurrency(currency: string): CheckoutCurrency {
-  const upper = currency.toUpperCase();
-  if (upper === "USD") {
-    return "USD";
+function normalizeStripeCurrency(currency: string): string {
+  return currency.trim().toUpperCase();
+}
+
+function toGatewayRefundStatus(
+  status: string | null | undefined,
+): CheckoutGatewayRefundStatus {
+  if (
+    status === "succeeded" ||
+    status === "pending" ||
+    status === "requires_action" ||
+    status === "failed" ||
+    status === "canceled"
+  ) {
+    return status;
   }
-  return "BDT";
+  return "pending";
+}
+
+function toRefundSnapshot(refund: Stripe.Refund): RefundSnapshot {
+  const paymentIntentId =
+    typeof refund.payment_intent === "string"
+      ? refund.payment_intent
+      : (refund.payment_intent?.id ?? null);
+
+  return {
+    id: refund.id,
+    paymentIntentId,
+    status: toGatewayRefundStatus(refund.status),
+    failureReason: refund.failure_reason ?? null,
+  };
 }
 
 function toPaymentIntentSnapshot(
@@ -49,10 +75,16 @@ function toPaymentIntentSnapshot(
     status: intent.status as PaymentIntentStatus,
     amount: intent.amount,
     amountReceived: intent.amount_received,
-    currency: toCheckoutCurrency(intent.currency),
+    currency: normalizeStripeCurrency(intent.currency),
     metadata,
     lastPaymentError,
   };
+}
+
+/** Optional Stripe SDK client overrides (used in tests for deterministic HTTP stubs). */
+export interface StripePaymentGatewayOptions {
+  httpClient?: Stripe.StripeConfig["httpClient"];
+  maxNetworkRetries?: number;
 }
 
 /**
@@ -64,10 +96,21 @@ export class StripePaymentGateway implements PaymentGateway {
   private readonly stripe: Stripe;
   private readonly webhookSecret: string;
 
-  constructor(secretKey: string, webhookSecret: string) {
-    this.stripe = new Stripe(secretKey, {
+  constructor(
+    secretKey: string,
+    webhookSecret: string,
+    options?: StripePaymentGatewayOptions,
+  ) {
+    const config: Stripe.StripeConfig = {
       apiVersion: PINNED_STRIPE_API_VERSION,
-    });
+    };
+    if (options?.httpClient) {
+      config.httpClient = options.httpClient;
+    }
+    if (options?.maxNetworkRetries !== undefined) {
+      config.maxNetworkRetries = options.maxNetworkRetries;
+    }
+    this.stripe = new Stripe(secretKey, config);
     this.webhookSecret = webhookSecret;
   }
 
@@ -138,13 +181,22 @@ export class StripePaymentGateway implements PaymentGateway {
   async refundPaymentIntent(
     providerReference: string,
     idempotencyKey: string,
-  ): Promise<{ refundId: string }> {
+  ): Promise<RefundSnapshot> {
     try {
       const refund = await this.stripe.refunds.create(
         { payment_intent: providerReference },
         { idempotencyKey },
       );
-      return { refundId: refund.id };
+      return toRefundSnapshot(refund);
+    } catch {
+      throw new PaymentProviderError();
+    }
+  }
+
+  async retrieveRefund(refundId: string): Promise<RefundSnapshot> {
+    try {
+      const refund = await this.stripe.refunds.retrieve(refundId);
+      return toRefundSnapshot(refund);
     } catch {
       throw new PaymentProviderError();
     }
@@ -172,11 +224,19 @@ export class StripePaymentGateway implements PaymentGateway {
         ? toPaymentIntentSnapshot(event.data.object)
         : null;
 
+    const refund =
+      event.type === "refund.updated" ||
+      event.type === "refund.failed" ||
+      event.type === "charge.refund.updated"
+        ? toRefundSnapshot(event.data.object)
+        : null;
+
     return {
       id: event.id,
       type: event.type,
       createdAt: new Date(event.created * 1000),
       paymentIntent,
+      refund,
     };
   }
 }

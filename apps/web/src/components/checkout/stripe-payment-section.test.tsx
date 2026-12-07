@@ -1,0 +1,352 @@
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type {
+  CheckoutOrderCreateResponseDto,
+  CheckoutPayloadDto,
+} from "@crochet-peakz/shared";
+import { CurrencyProvider } from "../currency/currency-provider";
+import { CheckoutClient } from "./checkout-client";
+import { StripePaymentSection } from "./stripe-payment-section";
+
+const {
+  mockThemeState,
+  mockLoadStripe,
+  mockElementsUpdate,
+  mockElementsSubmit,
+  mockConfirmPayment,
+  mockElementsMountCount,
+  lastElementsOptions,
+} = vi.hoisted(() => ({
+  mockThemeState: { resolvedTheme: "light" },
+  mockLoadStripe: vi.fn(() => Promise.resolve({})),
+  mockElementsUpdate: vi.fn<(options: Record<string, unknown>) => void>(),
+  mockElementsSubmit: vi.fn(),
+  mockConfirmPayment: vi.fn(),
+  mockElementsMountCount: { count: 0 },
+  lastElementsOptions: { value: null as Record<string, unknown> | null },
+}));
+
+vi.mock("next-themes", () => ({
+  useTheme: () => ({ resolvedTheme: mockThemeState.resolvedTheme }),
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: vi.fn(),
+    replace: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
+
+vi.mock("../../lib/currency/actions", () => ({
+  setCurrency: vi.fn(() => Promise.resolve({ ok: true as const })),
+}));
+
+vi.mock("@stripe/stripe-js/pure", () => ({
+  loadStripe: mockLoadStripe,
+}));
+
+vi.mock("@stripe/react-stripe-js", () => ({
+  Elements: ({
+    options,
+    children,
+  }: {
+    options: Record<string, unknown>;
+    children: ReactNode;
+  }) => {
+    lastElementsOptions.value = options;
+    mockElementsMountCount.count += 1;
+    return <div data-testid="mock-stripe-elements">{children}</div>;
+  },
+  PaymentElement: () => <div data-testid="mock-payment-element" />,
+  useStripe: () => ({
+    confirmPayment: mockConfirmPayment,
+  }),
+  useElements: () => ({
+    update: mockElementsUpdate,
+    submit: mockElementsSubmit,
+  }),
+}));
+
+function makeCreatedOrder(): CheckoutOrderCreateResponseDto {
+  return {
+    orderNumber: "CP-261206-0001",
+    clientSecret: "pi_test_123_secret_abc",
+    currency: "BDT",
+    subtotal: 1800,
+    shipping: 170,
+    total: 1970,
+    expiresAt: "2026-12-06T12:30:00.000Z",
+  };
+}
+
+describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
+  beforeEach(() => {
+    mockThemeState.resolvedTheme = "light";
+    mockLoadStripe.mockClear();
+    mockElementsUpdate.mockReset();
+    mockElementsSubmit.mockReset();
+    mockConfirmPayment.mockReset();
+    mockElementsMountCount.count = 0;
+    lastElementsOptions.value = null;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("seeds deferred Elements options and calls elements.update on amount, currency, payment method, and theme changes without remounting", () => {
+    const onBeforeSubmit = vi.fn(() => true);
+    const onCreateOrder = vi.fn(() => Promise.resolve(makeCreatedOrder()));
+    const onConfirmedWithoutRedirect = vi.fn();
+
+    const { rerender } = render(
+      <StripePaymentSection
+        publishableKey="pk_test_checkout_section"
+        amountMinor={197000}
+        currency="BDT"
+        payLabel="Pay ৳1,970.00"
+        disabled={false}
+        onBeforeSubmit={onBeforeSubmit}
+        onCreateOrder={onCreateOrder}
+        onConfirmedWithoutRedirect={onConfirmedWithoutRedirect}
+      />,
+    );
+
+    expect(lastElementsOptions.value).toMatchObject({
+      mode: "payment",
+      amount: 197000,
+      currency: "bdt",
+      allowedPaymentMethodTypes: ["card"],
+    });
+    expect(mockElementsUpdate).toHaveBeenCalledTimes(1);
+    expect(mockElementsUpdate.mock.calls[0]?.[0]).toMatchObject({
+      amount: 197000,
+      currency: "bdt",
+      allowedPaymentMethodTypes: ["card"],
+      appearance: { theme: "stripe" },
+    });
+
+    // Switching to USD and dark theme updates Elements in place without remounting
+    mockThemeState.resolvedTheme = "dark";
+    rerender(
+      <StripePaymentSection
+        publishableKey="pk_test_checkout_section"
+        amountMinor={4200}
+        currency="USD"
+        payLabel="Pay $42.00"
+        disabled={false}
+        onBeforeSubmit={onBeforeSubmit}
+        onCreateOrder={onCreateOrder}
+        onConfirmedWithoutRedirect={onConfirmedWithoutRedirect}
+      />,
+    );
+
+    expect(mockElementsUpdate).toHaveBeenCalledTimes(2);
+    expect(mockElementsUpdate.mock.calls[1]?.[0]).toMatchObject({
+      amount: 4200,
+      currency: "usd",
+      allowedPaymentMethodTypes: ["card", "link"],
+      appearance: { theme: "night" },
+    });
+  });
+
+  it("shows Stripe decline text for resolved error results and safe inline errors for rejected Stripe.js promises", async () => {
+    const user = userEvent.setup();
+    const onBeforeSubmit = vi.fn(() => true);
+    const onCreateOrder = vi.fn(() => Promise.resolve(makeCreatedOrder()));
+    const onConfirmedWithoutRedirect = vi.fn();
+
+    render(
+      <StripePaymentSection
+        publishableKey="pk_test_checkout_section"
+        amountMinor={197000}
+        currency="BDT"
+        payLabel="Pay ৳1,970.00"
+        disabled={false}
+        onBeforeSubmit={onBeforeSubmit}
+        onCreateOrder={onCreateOrder}
+        onConfirmedWithoutRedirect={onConfirmedWithoutRedirect}
+      />,
+    );
+
+    const payButton = screen.getByRole("button", { name: "Pay ৳1,970.00" });
+
+    // 1. Resolved Stripe decline message stays verbatim
+    mockElementsSubmit.mockResolvedValueOnce({});
+    mockConfirmPayment.mockResolvedValueOnce({
+      error: { message: "Your card has insufficient funds." },
+    });
+
+    await user.click(payButton);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your card has insufficient funds.",
+    );
+    expect(payButton).toBeEnabled();
+    expect(onConfirmedWithoutRedirect).not.toHaveBeenCalled();
+
+    // 2. Rejected elements.submit() shows safe inline error instead of unhandled rejection
+    mockElementsSubmit.mockRejectedValueOnce(
+      new Error("Stripe iframe network failure"),
+    );
+
+    await user.click(payButton);
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /could not complete your payment|try again/i,
+      );
+    });
+    expect(screen.getByRole("alert")).not.toHaveTextContent(
+      "Stripe iframe network failure",
+    );
+    expect(payButton).toBeEnabled();
+
+    // 3. Rejected stripe.confirmPayment() shows safe inline error and re-enables button
+    mockElementsSubmit.mockResolvedValueOnce({});
+    mockConfirmPayment.mockRejectedValueOnce(new Error("SDK timeout"));
+
+    await user.click(payButton);
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /could not complete your payment|try again/i,
+      );
+    });
+    expect(screen.getByRole("alert")).not.toHaveTextContent("SDK timeout");
+    expect(payButton).toBeEnabled();
+    expect(onConfirmedWithoutRedirect).not.toHaveBeenCalled();
+
+    // 4. Successful confirmation without redirect navigates to completion
+    mockElementsSubmit.mockResolvedValueOnce({});
+    mockConfirmPayment.mockResolvedValueOnce({});
+
+    await user.click(payButton);
+    await waitFor(() => {
+      expect(onConfirmedWithoutRedirect).toHaveBeenCalledWith("CP-261206-0001");
+    });
+  });
+
+  it("drives activeCurrency through CheckoutClient to requote USD totals and update Stripe Elements options without remounting (AC-6)", async () => {
+    const bdtPayload: CheckoutPayloadDto = {
+      context: {
+        email: "nadia@example.com",
+        emailVerified: true,
+        paymentMode: "stripe",
+        prefillAddress: {
+          fullName: "Nadia Rahman",
+          phone: "+880 1711-000000",
+          countryCode: "BD",
+        },
+      },
+      quote: {
+        currency: "BDT",
+        countryCode: "BD",
+        lines: [
+          {
+            productId: "prod-1",
+            variantId: "var-1",
+            slug: "sunflower-bear",
+            title: "Sunflower Amigurumi Bear",
+            variantLabel: "Golden Yellow",
+            productType: "STANDARD",
+            imageUrl: null,
+            imageAlt: null,
+            unitPriceBdt: 1800,
+            unitPriceUsd: 22,
+            quantity: 1,
+            maxQuantity: 5,
+            status: "OK",
+            addedAt: "2026-12-01T00:00:00.000Z",
+            lineTotal: 1800,
+          },
+        ],
+        subtotal: 1800,
+        shipping: { zoneName: "Domestic BD", amount: 170 },
+        total: 1970,
+        blockers: [],
+        adjustments: [],
+      },
+    };
+
+    const usdPayload: CheckoutPayloadDto = {
+      ...bdtPayload,
+      quote: {
+        ...bdtPayload.quote,
+        currency: "USD",
+        lines: bdtPayload.quote.lines.map((line) => ({
+          ...line,
+          lineTotal: 22,
+        })),
+        subtotal: 22,
+        shipping: { zoneName: "Domestic BD", amount: 2 },
+        total: 24,
+      },
+    };
+
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ data: usdPayload }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { rerender } = render(
+      <CurrencyProvider currency="BDT">
+        <CheckoutClient
+          initialPayload={bdtPayload}
+          effectivePaymentMode="stripe"
+          stripePublishableKey="pk_test_checkout_section"
+        />
+      </CurrencyProvider>,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Pay ৳1,970" }),
+    ).toBeInTheDocument();
+    expect(mockElementsUpdate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        amount: 197000,
+        currency: "bdt",
+        allowedPaymentMethodTypes: ["card"],
+      }),
+    );
+
+    // Switch active currency from BDT to USD via CurrencyProvider without unmounting CheckoutClient
+    rerender(
+      <CurrencyProvider currency="USD">
+        <CheckoutClient
+          initialPayload={bdtPayload}
+          effectivePaymentMode="stripe"
+          stripePublishableKey="pk_test_checkout_section"
+        />
+      </CurrencyProvider>,
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/checkout?currency=USD&country=BD",
+        expect.any(Object),
+      );
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Pay $24.00" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("$22.00").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("$2.00").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("$24.00")).toBeInTheDocument();
+
+    expect(mockElementsUpdate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        amount: 2400,
+        currency: "usd",
+        allowedPaymentMethodTypes: ["card", "link"],
+      }),
+    );
+  });
+});

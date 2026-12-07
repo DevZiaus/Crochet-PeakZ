@@ -5,10 +5,12 @@ import type {
   OrderStatus,
   PaymentAttemptStatus,
   PaymentMode,
+  PaymentRefundStatus,
   PaymentStatus,
 } from "@crochet-peakz/shared";
 import type {
   CheckoutCurrency,
+  CheckoutGatewayRefundStatus,
   ShippingZoneSnapshot,
   VariantQuantity,
 } from "../../domain/checkout/index.js";
@@ -34,7 +36,7 @@ export interface PaymentIntentSnapshot {
   status: PaymentIntentStatus;
   amount: number;
   amountReceived: number;
-  currency: CheckoutCurrency;
+  currency: string;
   metadata: Record<string, string>;
   lastPaymentError: {
     code: string | null;
@@ -56,12 +58,21 @@ export interface CreatePaymentIntentInput {
   idempotencyKey: string;
 }
 
+/** Normalized snapshot of a Stripe Refund (free of SDK types). */
+export interface RefundSnapshot {
+  id: string;
+  paymentIntentId: string | null;
+  status: CheckoutGatewayRefundStatus;
+  failureReason: string | null;
+}
+
 /** Verified inbound webhook event decoded by the payment gateway adapter. */
 export interface VerifiedWebhookEvent {
   id: string;
   type: string;
   createdAt: Date;
   paymentIntent: PaymentIntentSnapshot | null;
+  refund: RefundSnapshot | null;
 }
 
 /** Port implemented by Stripe, disabled, and test fake payment gateways. */
@@ -79,7 +90,8 @@ export interface PaymentGateway {
   refundPaymentIntent(
     providerReference: string,
     idempotencyKey: string,
-  ): Promise<{ refundId: string }>;
+  ): Promise<RefundSnapshot>;
+  retrieveRefund(refundId: string): Promise<RefundSnapshot>;
   verifyWebhookEvent(
     rawBody: Buffer,
     signatureHeader: string,
@@ -106,6 +118,9 @@ export interface PaymentRecord {
   failureCode: string | null;
   failureMessage: string | null;
   lastStripeEventCreatedAt: Date | null;
+  refundId: string | null;
+  refundStatus: PaymentRefundStatus | null;
+  refundFailureReason: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -185,7 +200,24 @@ export interface CreatePendingOrderDbInput {
 
 /** Result of attempting to commit a new or replacement order inside a locked cart tx. */
 export type CommitOrderTxResult =
-  { status: "CREATED"; order: OrderRecord } | { status: "INSUFFICIENT_STOCK" };
+  | { status: "CREATED"; order: OrderRecord }
+  | { status: "INSUFFICIENT_STOCK" }
+  | { status: "NEEDS_STRIPE_CANCEL" }
+  | { status: "REPLACE_CONFLICT" };
+
+/** Result of atomically recording a newly created PaymentIntent under the order row lock. */
+export type RecordPaymentAttemptIfPendingResult =
+  | { outcome: "RECORDED"; payment: PaymentRecord }
+  | {
+      outcome: "ALREADY_CONFIRMED";
+      orderNumber: string;
+      payment: PaymentRecord;
+    }
+  | {
+      outcome: "ORDER_NOT_PENDING";
+      cancelReason: OrderCancelReason | null;
+      payment: PaymentRecord;
+    };
 
 /** Result of confirming payment inside a single locked order transaction. */
 export type ConfirmPaymentTxResult =
@@ -196,6 +228,12 @@ export type ConfirmPaymentTxResult =
       reason: "REPLACED" | "STOCK_UNAVAILABLE";
     }
   | { outcome: "NOOP"; order: OrderRecord };
+
+/** Result of atomically reusing a `PENDING_PAYMENT` order under its row lock. */
+export type ReusePendingOrderResult =
+  | { outcome: "REUSED" }
+  | { outcome: "ALREADY_CONFIRMED"; orderNumber: string }
+  | { outcome: "CANCELLED"; cancelReason: OrderCancelReason | null };
 
 /** Result of attempting to insert a webhook event deduplication record. */
 export type WebhookEventClaimResult =
@@ -241,6 +279,12 @@ export interface CheckoutRepository {
     fallbackOrderId: string | undefined,
   ): Promise<OrderRecord | null>;
 
+  /** Finds an order and payment reference by `Payment.refundId`, falling back to `providerReference`. */
+  findOrderByRefundIdOrProviderReference(
+    refundId: string,
+    providerReference: string | null,
+  ): Promise<{ order: OrderRecord; providerReference: string } | null>;
+
   /**
    * Executes a callback inside a transaction holding `SELECT ... FOR UPDATE` on
    * the customer's `carts` row (creating an empty cart row first if needed so
@@ -253,20 +297,25 @@ export interface CheckoutRepository {
   ): Promise<T>;
 
   /**
-   * Inserts a `Payment` row (`ON CONFLICT (provider_reference) DO NOTHING`) and
-   * returns the resulting row.
+   * Atomically locks the order row and inserts a `Payment` row as `PENDING`
+   * only when the order is still `PENDING_PAYMENT` and `UNPAID`. If the order
+   * was concurrently replaced, cancelled, or confirmed, records the attempt as
+   * `CANCELLED` for audit durability and reports the non-pending outcome.
    */
-  recordPaymentAttempt(input: {
+  recordPaymentAttemptIfOrderPending(input: {
     orderId: string;
     providerReference: string;
     amount: number;
     currency: CurrencyCode;
-  }): Promise<PaymentRecord>;
+    now: Date;
+  }): Promise<RecordPaymentAttemptIfPendingResult>;
 
   /**
-   * Updates an order on reuse (reset `expiresAt`, update `notes`, reset target
-   * `Payment` row to `PENDING`, clear `failureCode`/`failureMessage`, set
-   * `lastStripeEventCreatedAt = now`).
+   * Atomically locks the order row, confirms it is still `PENDING_PAYMENT` and
+   * `UNPAID` with an eligible `PENDING`/`FAILED` payment attempt, resets
+   * `expiresAt` and `notes`, clears payment failure fields, and updates
+   * `lastStripeEventCreatedAt` (truncated to Stripe's whole second resolution).
+   * Never mutates settled or cancelled orders.
    */
   markOrderAndPaymentReused(input: {
     orderId: string;
@@ -274,14 +323,15 @@ export interface CheckoutRepository {
     expiresAt: Date;
     notes: string | null;
     now: Date;
-  }): Promise<void>;
+  }): Promise<ReusePendingOrderResult>;
 
   /** Marks a specific `Payment` row `CANCELLED` (e.g. when Stripe intent was cancelled). */
   markPaymentCancelled(paymentId: string): Promise<void>;
 
   /**
-   * Records a payment failure on a `Payment` row if `eventCreatedAt` is not
-   * older than `lastStripeEventCreatedAt` and the payment is not already `SUCCEEDED`.
+   * Records a payment failure on a `Payment` row when `eventCreatedAt` is at or
+   * after `lastStripeEventCreatedAt` at whole second precision (matching
+   * Stripe's `event.created` resolution) and the payment is not `SUCCEEDED`.
    */
   recordPaymentFailure(input: {
     providerReference: string;
@@ -291,22 +341,56 @@ export interface CheckoutRepository {
   }): Promise<boolean>;
 
   /**
-   * Transitions a `PENDING_PAYMENT` order to `CANCELLED` under a single-row
-   * `FOR UPDATE SKIP LOCKED` lock, marks its payments `CANCELLED`, and releases
-   * its stock in sorted `variantId` order. Returns true when cancelled.
+   * Transitions a `PENDING_PAYMENT` order to `CANCELLED` under a single row
+   * `FOR UPDATE` (or `FOR UPDATE SKIP LOCKED`) lock, marks its payments
+   * `CANCELLED`, and releases its stock in sorted `variantId` order.
+   *
+   * When `reason === "EXPIRED"`, also requires `expiresAt <= now` under the row
+   * lock so a concurrent hold renewal cannot be cancelled as expired.
+   *
+   * When `expectedProviderReference` is supplied, transitions the order only
+   * if that reference is still the latest attempt (no newer attempt exists);
+   * otherwise marks only that historical `Payment` row `CANCELLED` and returns
+   * `false`.
    */
   cancelPendingOrderAndReleaseStock(input: {
     orderId: string;
     reason: OrderCancelReason;
     now: Date;
     skipLocked?: boolean;
+    expectedProviderReference?: string;
   }): Promise<boolean>;
 
   /**
-   * Pushes `expiresAt` forward for a `PENDING_PAYMENT` order whose Stripe
-   * PaymentIntent is still `processing`.
+   * Moves an expired `PENDING_PAYMENT` order with a payment amount or currency
+   * mismatch into `CANCELLED` (`PAYMENT_MISMATCH`, `paymentStatus = FAILED`),
+   * records `failureCode = "PAYMENT_MISMATCH"` on the payment row, and
+   * releases held stock in sorted `variantId` order.
    */
-  deferPendingOrderExpiry(orderId: string, nextExpiresAt: Date): Promise<void>;
+  cancelPendingOrderForPaymentMismatch(input: {
+    orderId: string;
+    providerReference: string;
+    failureMessage: string;
+    now: Date;
+    skipLocked?: boolean;
+  }): Promise<boolean>;
+
+  /**
+   * Pushes `expiresAt` forward and touches `updatedAt` for a `PENDING_PAYMENT`
+   * order whose Stripe PaymentIntent is still `processing`.
+   */
+  deferPendingOrderExpiry(
+    orderId: string,
+    nextExpiresAt: Date,
+    now: Date,
+  ): Promise<void>;
+
+  /**
+   * Touches `updatedAt` on a `PENDING_PAYMENT` order after a failed sweep
+   * attempt without changing `expiresAt`, rotating persistently failing orders
+   * behind newer expired orders so the sweep queue never starves.
+   */
+  recordExpiryAttemptFailure(orderId: string, now: Date): Promise<void>;
 
   /**
    * Atomically confirms a `PENDING_PAYMENT` or late-succeeded `CANCELLED` order
@@ -320,17 +404,23 @@ export interface CheckoutRepository {
   }): Promise<ConfirmPaymentTxResult>;
 
   /**
-   * Marks an order `paymentStatus = REFUNDED` (leaving `orderStatus = CANCELLED`)
-   * and updates its matching `Payment` row to `SUCCEEDED` after an idempotent refund.
+   * Atomically persists a late success refund's ID and status on the matching
+   * `Payment` row under the order row lock, updating `Order.paymentStatus` to
+   * `REFUNDED` only when `refundStatus === "SUCCEEDED"` (and reverting
+   * `REFUNDED` to `UNPAID` if an asynchronous failure supersedes it).
    */
-  markOrderRefundedAfterLateSuccess(input: {
+  recordLateSuccessRefundState(input: {
     orderId: string;
     providerReference: string;
-  }): Promise<void>;
+    refundId: string;
+    refundStatus: PaymentRefundStatus;
+    refundFailureReason: string | null;
+    now: Date;
+  }): Promise<{ applied: boolean; order: OrderRecord }>;
 
   /**
    * Fetches up to `limit` IDs of `PENDING_PAYMENT` orders whose `expiresAt < now`,
-   * ordered by `expiresAt ASC`, without holding row locks.
+   * ordered fairly by `updatedAt ASC, expiresAt ASC, id ASC`, without holding row locks.
    */
   findExpiredPendingOrderIds(now: Date, limit: number): Promise<string[]>;
 
@@ -362,6 +452,7 @@ export interface LockedCustomerCartTx {
     replaceOrder: {
       id: string;
       items: VariantQuantity[];
+      cancelledProviderReferences: readonly string[];
     } | null;
     newOrder: CreatePendingOrderDbInput;
   }): Promise<CommitOrderTxResult>;

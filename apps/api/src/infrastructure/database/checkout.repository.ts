@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { CurrencyCode, OrderCancelReason } from "@crochet-peakz/shared";
+import {
+  orderAddressSchema,
+  type CurrencyCode,
+  type OrderCancelReason,
+  type PaymentRefundStatus,
+} from "@crochet-peakz/shared";
 import type { Prisma, PrismaClient } from "../../generated/prisma/client.js";
 import type {
   CartCatalogLookup,
@@ -8,11 +13,13 @@ import type {
   CartVariantSnapshot,
 } from "../../domain/cart/types.js";
 import {
+  canTransitionRefundStatus,
   classifyPaymentSuccess,
   computeSortedStockDeltas,
   formatOrderNumber,
   getDhakaDateParts,
   sortVariantQuantities,
+  truncateToStripeSecond,
   type ShippingZoneSnapshot,
 } from "../../domain/checkout/index.js";
 import { InsufficientStockRollbackError } from "../../application/checkout/errors.js";
@@ -25,16 +32,10 @@ import type {
   LockedCustomerCartTx,
   OrderRecord,
   PaymentRecord,
+  RecordPaymentAttemptIfPendingResult,
+  ReusePendingOrderResult,
   WebhookEventClaimResult,
 } from "../../application/checkout/ports.js";
-
-/** Internal rollback sentinel when late success re-reservation fails. */
-class LateReReserveFailedError extends Error {
-  constructor() {
-    super("Insufficient stock during late success re-reservation");
-    this.name = "LateReReserveFailedError";
-  }
-}
 
 /** Internal error when a customer session references a deleted user row. */
 class InvalidCheckoutSessionError extends Error {
@@ -51,10 +52,17 @@ interface LockedCartRow {
 
 interface LockedOrderRow {
   id: string;
+  orderNumber: string;
   userId: string;
   orderStatus: OrderRecord["orderStatus"];
   paymentStatus: OrderRecord["paymentStatus"];
   cancelReason: OrderCancelReason | null;
+  expiresAt?: Date | null;
+}
+
+interface LockedVariantStockRow {
+  id: string;
+  stockQuantity: number;
 }
 
 interface CounterRow {
@@ -87,6 +95,9 @@ function mapPayment(
     failureCode: row.failureCode,
     failureMessage: row.failureMessage,
     lastStripeEventCreatedAt: row.lastStripeEventCreatedAt,
+    refundId: row.refundId,
+    refundStatus: row.refundStatus,
+    refundFailureReason: row.refundFailureReason,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -242,6 +253,51 @@ async function loadActiveShippingZones(
   }));
 }
 
+async function claimSucceededPaymentAttempt(
+  tx: Prisma.TransactionClient,
+  input: {
+    orderId: string;
+    providerReference: string;
+    amount: number;
+    currency: CurrencyCode;
+    now: Date;
+  },
+): Promise<void> {
+  await tx.$executeRaw`
+    INSERT INTO "payments" (
+      "id",
+      "order_id",
+      "gateway",
+      "provider_reference",
+      "amount",
+      "currency",
+      "status",
+      "failure_code",
+      "failure_message",
+      "created_at",
+      "updated_at"
+    )
+    VALUES (
+      ${randomUUID()},
+      ${input.orderId},
+      'STRIPE',
+      ${input.providerReference},
+      ${input.amount},
+      ${input.currency}::currency_code,
+      'SUCCEEDED',
+      NULL,
+      NULL,
+      ${input.now},
+      ${input.now}
+    )
+    ON CONFLICT ("provider_reference") DO UPDATE
+    SET "status" = 'SUCCEEDED',
+        "failure_code" = NULL,
+        "failure_message" = NULL,
+        "updated_at" = ${input.now}
+  `;
+}
+
 async function deletePurchasedCartItemsUnlocked(
   tx: Prisma.TransactionClient,
   userId: string,
@@ -275,35 +331,57 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     user: CheckoutUserSnapshot | null;
     latestShippingAddress: unknown;
   }> {
-    const [user, recentOrders] = await Promise.all([
-      this.prisma.user.findUnique({
-        where: { id: userId },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          phone: true,
-          emailVerified: true,
-        },
-      }),
-      this.prisma.order.findMany({
-        where: {
-          userId,
-          OR: [{ cancelReason: null }, { cancelReason: { not: "REPLACED" } }],
-        },
-        orderBy: [{ createdAt: "desc" }],
-        take: 10,
-        select: { shippingAddress: true },
-      }),
-    ]);
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        emailVerified: true,
+      },
+    });
 
-    const firstWithAddress = recentOrders.find(
-      (order) => order.shippingAddress !== null,
-    );
+    if (!user) {
+      return { user: null, latestShippingAddress: null };
+    }
+
+    const batchSize = 20;
+    let cursorId: string | null = null;
+    let latestShippingAddress: unknown = null;
+
+    while (latestShippingAddress === null) {
+      const batch: Array<{ id: string; shippingAddress: Prisma.JsonValue }> =
+        await this.prisma.order.findMany({
+          where: {
+            userId,
+            OR: [{ cancelReason: null }, { cancelReason: { not: "REPLACED" } }],
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: batchSize,
+          ...(cursorId !== null ? { cursor: { id: cursorId }, skip: 1 } : {}),
+          select: { id: true, shippingAddress: true },
+        });
+
+      for (const order of batch) {
+        if (
+          order.shippingAddress !== null &&
+          orderAddressSchema.safeParse(order.shippingAddress).success
+        ) {
+          latestShippingAddress = order.shippingAddress;
+          break;
+        }
+      }
+
+      if (batch.length < batchSize) {
+        break;
+      }
+      cursorId = batch.at(-1)?.id ?? null;
+    }
 
     return {
       user,
-      latestShippingAddress: firstWithAddress?.shippingAddress ?? null,
+      latestShippingAddress,
     };
   }
 
@@ -322,7 +400,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
       }),
       this.prisma.order.findFirst({
         where: { userId, orderStatus: "PENDING_PAYMENT" },
-        orderBy: [{ createdAt: "desc" }],
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         include: ORDER_INCLUDE,
       }),
       loadActiveShippingZones(this.prisma),
@@ -413,6 +491,33 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     return this.findOrderById(orderId);
   }
 
+  async findOrderByRefundIdOrProviderReference(
+    refundId: string,
+    providerReference: string | null,
+  ): Promise<{ order: OrderRecord; providerReference: string } | null> {
+    let payment = await this.prisma.payment.findUnique({
+      where: { refundId },
+      select: { orderId: true, providerReference: true },
+    });
+    if (!payment && providerReference) {
+      payment = await this.prisma.payment.findUnique({
+        where: { providerReference },
+        select: { orderId: true, providerReference: true },
+      });
+    }
+    if (!payment) {
+      return null;
+    }
+    const order = await this.findOrderById(payment.orderId);
+    if (!order) {
+      return null;
+    }
+    return {
+      order,
+      providerReference: payment.providerReference,
+    };
+  }
+
   async withLockedCustomerCart<T>(
     userId: string,
     now: Date,
@@ -443,7 +548,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         }),
         tx.order.findFirst({
           where: { userId, orderStatus: "PENDING_PAYMENT" },
-          orderBy: [{ createdAt: "desc" }],
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           include: ORDER_INCLUDE,
         }),
         loadActiveShippingZones(tx),
@@ -474,6 +579,65 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
       const lockedTx: LockedCustomerCartTx = {
         context,
         createOrReplacePendingOrder: async ({ replaceOrder, newOrder }) => {
+          if (replaceOrder) {
+            const lockedReplaceRows = await tx.$queryRaw<
+              Array<{ id: string; orderStatus: OrderRecord["orderStatus"] }>
+            >`
+              SELECT "id", "order_status" AS "orderStatus"
+              FROM "orders"
+              WHERE "id" = ${replaceOrder.id}
+              FOR UPDATE
+            `;
+            const lockedReplace = lockedReplaceRows[0];
+            if (
+              !lockedReplace ||
+              lockedReplace.orderStatus !== "PENDING_PAYMENT"
+            ) {
+              return { status: "REPLACE_CONFLICT" };
+            }
+
+            const activePayments = await tx.payment.findMany({
+              where: {
+                orderId: replaceOrder.id,
+                status: { not: "CANCELLED" },
+              },
+              select: { providerReference: true },
+            });
+            const hasUncancelledIntent = activePayments.some(
+              (payment) =>
+                !replaceOrder.cancelledProviderReferences.includes(
+                  payment.providerReference,
+                ),
+            );
+            if (hasUncancelledIntent) {
+              return { status: "NEEDS_STRIPE_CANCEL" };
+            }
+
+            const cancelledCount = await tx.$executeRaw`
+              UPDATE "orders"
+              SET "order_status" = 'CANCELLED',
+                  "cancelled_at" = ${newOrder.now},
+                  "cancel_reason" = 'REPLACED',
+                  "updated_at" = ${newOrder.now}
+              WHERE "id" = ${replaceOrder.id}
+                AND "order_status" = 'PENDING_PAYMENT'
+            `;
+            if (cancelledCount !== 1) {
+              return { status: "REPLACE_CONFLICT" };
+            }
+
+            await tx.payment.updateMany({
+              where: {
+                orderId: replaceOrder.id,
+                status: { in: ["PENDING", "FAILED"] },
+              },
+              data: {
+                status: "CANCELLED",
+                updatedAt: newOrder.now,
+              },
+            });
+          }
+
           const deltas = computeSortedStockDeltas(
             replaceOrder?.items ?? [],
             newOrder.items.map((item) => ({
@@ -500,32 +664,6 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
                 WHERE "id" = ${variantId}
               `;
             }
-          }
-
-          if (replaceOrder) {
-            const cancelledCount = await tx.$executeRaw`
-              UPDATE "orders"
-              SET "order_status" = 'CANCELLED',
-                  "cancelled_at" = ${newOrder.now},
-                  "cancel_reason" = 'REPLACED',
-                  "updated_at" = ${newOrder.now}
-              WHERE "id" = ${replaceOrder.id}
-                AND "order_status" = 'PENDING_PAYMENT'
-            `;
-            if (cancelledCount !== 1) {
-              throw new InsufficientStockRollbackError();
-            }
-
-            await tx.payment.updateMany({
-              where: {
-                orderId: replaceOrder.id,
-                status: { in: ["PENDING", "FAILED"] },
-              },
-              data: {
-                status: "CANCELLED",
-                updatedAt: newOrder.now,
-              },
-            });
           }
 
           const dhaka = getDhakaDateParts(newOrder.now);
@@ -560,6 +698,8 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
               notes: newOrder.notes,
               expiresAt: newOrder.expiresAt,
               checkoutFingerprint: newOrder.checkoutFingerprint,
+              createdAt: newOrder.now,
+              updatedAt: newOrder.now,
               items: {
                 create: newOrder.items.map((item) => ({
                   productId: item.productId,
@@ -588,43 +728,117 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     });
   }
 
-  async recordPaymentAttempt(input: {
+  async recordPaymentAttemptIfOrderPending(input: {
     orderId: string;
     providerReference: string;
     amount: number;
     currency: CurrencyCode;
-  }): Promise<PaymentRecord> {
-    const now = new Date();
-    await this.prisma.$executeRaw`
-      INSERT INTO "payments" (
-        "id",
-        "order_id",
-        "gateway",
-        "provider_reference",
-        "amount",
-        "currency",
-        "status",
-        "created_at",
-        "updated_at"
-      )
-      VALUES (
-        ${randomUUID()},
-        ${input.orderId},
-        'STRIPE',
-        ${input.providerReference},
-        ${input.amount},
-        ${input.currency}::currency_code,
-        'PENDING',
-        ${now},
-        ${now}
-      )
-      ON CONFLICT ("provider_reference") DO NOTHING
-    `;
+    now: Date;
+  }): Promise<RecordPaymentAttemptIfPendingResult> {
+    return this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<LockedOrderRow[]>`
+        SELECT
+          "id",
+          "order_number" AS "orderNumber",
+          "user_id" AS "userId",
+          "order_status" AS "orderStatus",
+          "payment_status" AS "paymentStatus",
+          "cancel_reason" AS "cancelReason"
+        FROM "orders"
+        WHERE "id" = ${input.orderId}
+        FOR UPDATE
+      `;
 
-    const row = await this.prisma.payment.findUniqueOrThrow({
-      where: { providerReference: input.providerReference },
+      const locked = lockedRows[0];
+      const isPending =
+        locked !== undefined &&
+        locked.orderStatus === "PENDING_PAYMENT" &&
+        locked.paymentStatus === "UNPAID";
+
+      if (isPending) {
+        await tx.$executeRaw`
+          INSERT INTO "payments" (
+            "id",
+            "order_id",
+            "gateway",
+            "provider_reference",
+            "amount",
+            "currency",
+            "status",
+            "created_at",
+            "updated_at"
+          )
+          VALUES (
+            ${randomUUID()},
+            ${input.orderId},
+            'STRIPE',
+            ${input.providerReference},
+            ${input.amount},
+            ${input.currency}::currency_code,
+            'PENDING',
+            ${input.now},
+            ${input.now}
+          )
+          ON CONFLICT ("provider_reference") DO NOTHING
+        `;
+
+        const row = await tx.payment.findUniqueOrThrow({
+          where: { providerReference: input.providerReference },
+        });
+        return { outcome: "RECORDED", payment: mapPayment(row) };
+      }
+
+      await tx.$executeRaw`
+        INSERT INTO "payments" (
+          "id",
+          "order_id",
+          "gateway",
+          "provider_reference",
+          "amount",
+          "currency",
+          "status",
+          "created_at",
+          "updated_at"
+        )
+        VALUES (
+          ${randomUUID()},
+          ${input.orderId},
+          'STRIPE',
+          ${input.providerReference},
+          ${input.amount},
+          ${input.currency}::currency_code,
+          'CANCELLED',
+          ${input.now},
+          ${input.now}
+        )
+        ON CONFLICT ("provider_reference")
+        DO UPDATE SET
+          "status" = 'CANCELLED',
+          "updated_at" = ${input.now}
+        WHERE "payments"."status" IN ('PENDING', 'FAILED')
+      `;
+
+      const row = await tx.payment.findUniqueOrThrow({
+        where: { providerReference: input.providerReference },
+      });
+
+      if (
+        locked &&
+        (locked.orderStatus === "CONFIRMED" || locked.paymentStatus === "PAID")
+      ) {
+        return {
+          outcome: "ALREADY_CONFIRMED",
+          orderNumber: locked.orderNumber,
+          payment: mapPayment(row),
+        };
+      }
+
+      return {
+        outcome: "ORDER_NOT_PENDING",
+        cancelReason: locked?.cancelReason ?? null,
+        payment: mapPayment(row),
+      };
     });
-    return mapPayment(row);
   }
 
   async markOrderAndPaymentReused(input: {
@@ -633,27 +847,82 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     expiresAt: Date;
     notes: string | null;
     now: Date;
-  }): Promise<void> {
-    await this.prisma.$transaction([
-      this.prisma.order.update({
-        where: { id: input.orderId },
-        data: {
-          expiresAt: input.expiresAt,
-          notes: input.notes,
-          updatedAt: input.now,
-        },
-      }),
-      this.prisma.payment.update({
-        where: { id: input.paymentId },
-        data: {
-          status: "PENDING",
-          failureCode: null,
-          failureMessage: null,
-          lastStripeEventCreatedAt: input.now,
-          updatedAt: input.now,
-        },
-      }),
-    ]);
+  }): Promise<ReusePendingOrderResult> {
+    return this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<LockedOrderRow[]>`
+        SELECT
+          "id",
+          "order_number" AS "orderNumber",
+          "user_id" AS "userId",
+          "order_status" AS "orderStatus",
+          "payment_status" AS "paymentStatus",
+          "cancel_reason" AS "cancelReason"
+        FROM "orders"
+        WHERE "id" = ${input.orderId}
+        FOR UPDATE
+      `;
+
+      const locked = lockedRows[0];
+      if (!locked) {
+        return { outcome: "CANCELLED", cancelReason: null };
+      }
+
+      if (
+        locked.orderStatus === "CONFIRMED" ||
+        locked.paymentStatus === "PAID"
+      ) {
+        return {
+          outcome: "ALREADY_CONFIRMED",
+          orderNumber: locked.orderNumber,
+        };
+      }
+
+      if (
+        locked.orderStatus !== "PENDING_PAYMENT" ||
+        locked.paymentStatus !== "UNPAID"
+      ) {
+        return { outcome: "CANCELLED", cancelReason: locked.cancelReason };
+      }
+
+      const stripeEventSecond = truncateToStripeSecond(input.now);
+      const paymentUpdated = await tx.$executeRaw`
+        UPDATE "payments"
+        SET "status" = 'PENDING',
+            "failure_code" = NULL,
+            "failure_message" = NULL,
+            "last_stripe_event_created_at" = ${stripeEventSecond},
+            "updated_at" = ${input.now}
+        WHERE "id" = ${input.paymentId}
+          AND "order_id" = ${input.orderId}
+          AND "status" IN ('PENDING', 'FAILED')
+      `;
+
+      if (paymentUpdated !== 1) {
+        const payment = await tx.payment.findUnique({
+          where: { id: input.paymentId },
+          select: { status: true },
+        });
+        if (payment?.status === "SUCCEEDED") {
+          return {
+            outcome: "ALREADY_CONFIRMED",
+            orderNumber: locked.orderNumber,
+          };
+        }
+        return { outcome: "CANCELLED", cancelReason: locked.cancelReason };
+      }
+
+      await tx.$executeRaw`
+        UPDATE "orders"
+        SET "expires_at" = ${input.expiresAt},
+            "notes" = ${input.notes},
+            "updated_at" = ${input.now}
+        WHERE "id" = ${input.orderId}
+          AND "order_status" = 'PENDING_PAYMENT'
+          AND "payment_status" = 'UNPAID'
+      `;
+
+      return { outcome: "REUSED" };
+    });
   }
 
   async markPaymentCancelled(paymentId: string): Promise<void> {
@@ -678,18 +947,19 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     const truncatedCode = input.failureCode
       ? input.failureCode.slice(0, 100)
       : null;
+    const eventSecond = truncateToStripeSecond(input.eventCreatedAt);
     const affected = await this.prisma.$executeRaw`
       UPDATE "payments"
       SET "status" = 'FAILED',
           "failure_code" = ${truncatedCode},
           "failure_message" = ${truncatedMessage},
-          "last_stripe_event_created_at" = ${input.eventCreatedAt},
+          "last_stripe_event_created_at" = ${eventSecond},
           "updated_at" = CURRENT_TIMESTAMP
       WHERE "provider_reference" = ${input.providerReference}
         AND "status" IN ('PENDING', 'FAILED')
         AND (
           "last_stripe_event_created_at" IS NULL
-          OR "last_stripe_event_created_at" <= ${input.eventCreatedAt}
+          OR date_trunc('second', "last_stripe_event_created_at") <= ${eventSecond}
         )
     `;
     return affected > 0;
@@ -700,16 +970,19 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     reason: OrderCancelReason;
     now: Date;
     skipLocked?: boolean;
+    expectedProviderReference?: string;
   }): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
       const lockedRows = input.skipLocked
         ? await tx.$queryRaw<LockedOrderRow[]>`
             SELECT
               "id",
+              "order_number" AS "orderNumber",
               "user_id" AS "userId",
               "order_status" AS "orderStatus",
               "payment_status" AS "paymentStatus",
-              "cancel_reason" AS "cancelReason"
+              "cancel_reason" AS "cancelReason",
+              "expires_at" AS "expiresAt"
             FROM "orders"
             WHERE "id" = ${input.orderId}
             FOR UPDATE SKIP LOCKED
@@ -717,10 +990,12 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         : await tx.$queryRaw<LockedOrderRow[]>`
             SELECT
               "id",
+              "order_number" AS "orderNumber",
               "user_id" AS "userId",
               "order_status" AS "orderStatus",
               "payment_status" AS "paymentStatus",
-              "cancel_reason" AS "cancelReason"
+              "cancel_reason" AS "cancelReason",
+              "expires_at" AS "expiresAt"
             FROM "orders"
             WHERE "id" = ${input.orderId}
             FOR UPDATE
@@ -731,20 +1006,68 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         return false;
       }
 
+      if (input.expectedProviderReference) {
+        const attempts = await tx.payment.findMany({
+          where: { orderId: input.orderId },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          select: { providerReference: true },
+        });
+        const latestAttempt = attempts.at(-1);
+        if (
+          latestAttempt &&
+          latestAttempt.providerReference !== input.expectedProviderReference
+        ) {
+          await tx.payment.updateMany({
+            where: {
+              orderId: input.orderId,
+              providerReference: input.expectedProviderReference,
+              status: { in: ["PENDING", "FAILED"] },
+            },
+            data: {
+              status: "CANCELLED",
+              updatedAt: input.now,
+            },
+          });
+          return false;
+        }
+      }
+
+      if (
+        input.reason === "EXPIRED" &&
+        (row.expiresAt === null ||
+          row.expiresAt === undefined ||
+          row.expiresAt.getTime() > input.now.getTime())
+      ) {
+        return false;
+      }
+
       const orderItems = await tx.orderItem.findMany({
         where: { orderId: input.orderId },
         select: { variantId: true, quantity: true },
       });
 
-      const updated = await tx.$executeRaw`
-        UPDATE "orders"
-        SET "order_status" = 'CANCELLED',
-            "cancelled_at" = ${input.now},
-            "cancel_reason" = ${input.reason}::order_cancel_reason,
-            "updated_at" = ${input.now}
-        WHERE "id" = ${input.orderId}
-          AND "order_status" = 'PENDING_PAYMENT'
-      `;
+      const updated =
+        input.reason === "EXPIRED"
+          ? await tx.$executeRaw`
+              UPDATE "orders"
+              SET "order_status" = 'CANCELLED',
+                  "cancelled_at" = ${input.now},
+                  "cancel_reason" = ${input.reason}::order_cancel_reason,
+                  "updated_at" = ${input.now}
+              WHERE "id" = ${input.orderId}
+                AND "order_status" = 'PENDING_PAYMENT'
+                AND "expires_at" IS NOT NULL
+                AND "expires_at" <= ${input.now}
+            `
+          : await tx.$executeRaw`
+              UPDATE "orders"
+              SET "order_status" = 'CANCELLED',
+                  "cancelled_at" = ${input.now},
+                  "cancel_reason" = ${input.reason}::order_cancel_reason,
+                  "updated_at" = ${input.now}
+              WHERE "id" = ${input.orderId}
+                AND "order_status" = 'PENDING_PAYMENT'
+            `;
       if (updated !== 1) {
         return false;
       }
@@ -784,14 +1107,135 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     });
   }
 
+  async cancelPendingOrderForPaymentMismatch(input: {
+    orderId: string;
+    providerReference: string;
+    failureMessage: string;
+    now: Date;
+    skipLocked?: boolean;
+  }): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const lockedRows = input.skipLocked
+        ? await tx.$queryRaw<LockedOrderRow[]>`
+            SELECT
+              "id",
+              "order_number" AS "orderNumber",
+              "user_id" AS "userId",
+              "order_status" AS "orderStatus",
+              "payment_status" AS "paymentStatus",
+              "cancel_reason" AS "cancelReason"
+            FROM "orders"
+            WHERE "id" = ${input.orderId}
+            FOR UPDATE SKIP LOCKED
+          `
+        : await tx.$queryRaw<LockedOrderRow[]>`
+            SELECT
+              "id",
+              "order_number" AS "orderNumber",
+              "user_id" AS "userId",
+              "order_status" AS "orderStatus",
+              "payment_status" AS "paymentStatus",
+              "cancel_reason" AS "cancelReason"
+            FROM "orders"
+            WHERE "id" = ${input.orderId}
+            FOR UPDATE
+          `;
+
+      const row = lockedRows[0];
+      if (!row || row.orderStatus !== "PENDING_PAYMENT") {
+        return false;
+      }
+
+      const orderItems = await tx.orderItem.findMany({
+        where: { orderId: input.orderId },
+        select: { variantId: true, quantity: true },
+      });
+
+      const updated = await tx.$executeRaw`
+        UPDATE "orders"
+        SET "order_status" = 'CANCELLED',
+            "payment_status" = 'FAILED',
+            "cancelled_at" = ${input.now},
+            "cancel_reason" = 'PAYMENT_MISMATCH'::order_cancel_reason,
+            "updated_at" = ${input.now}
+        WHERE "id" = ${input.orderId}
+          AND "order_status" = 'PENDING_PAYMENT'
+      `;
+      if (updated !== 1) {
+        return false;
+      }
+
+      await tx.payment.updateMany({
+        where: {
+          orderId: input.orderId,
+          providerReference: input.providerReference,
+        },
+        data: {
+          status: "FAILED",
+          failureCode: "PAYMENT_MISMATCH",
+          failureMessage: input.failureMessage.slice(0, 500),
+          updatedAt: input.now,
+        },
+      });
+
+      await tx.payment.updateMany({
+        where: {
+          orderId: input.orderId,
+          providerReference: { not: input.providerReference },
+          status: { in: ["PENDING", "FAILED"] },
+        },
+        data: {
+          status: "CANCELLED",
+          updatedAt: input.now,
+        },
+      });
+
+      const sortedItems = sortVariantQuantities(
+        orderItems
+          .filter(
+            (item): item is { variantId: string; quantity: number } =>
+              item.variantId !== null,
+          )
+          .map((item) => ({
+            variantId: item.variantId,
+            quantity: item.quantity,
+          })),
+      );
+
+      for (const { variantId, quantity } of sortedItems) {
+        await tx.$executeRaw`
+          UPDATE "product_variants"
+          SET "stock_quantity" = "stock_quantity" + ${quantity}, "updated_at" = ${input.now}
+          WHERE "id" = ${variantId}
+        `;
+      }
+
+      return true;
+    });
+  }
+
   async deferPendingOrderExpiry(
     orderId: string,
     nextExpiresAt: Date,
+    now: Date,
   ): Promise<void> {
-    await this.prisma.order.updateMany({
-      where: { id: orderId, orderStatus: "PENDING_PAYMENT" },
-      data: { expiresAt: nextExpiresAt },
-    });
+    await this.prisma.$executeRaw`
+      UPDATE "orders"
+      SET "expires_at" = ${nextExpiresAt},
+          "updated_at" = ${now}
+      WHERE "id" = ${orderId}
+        AND "order_status" = 'PENDING_PAYMENT'
+        AND ("expires_at" IS NULL OR "expires_at" < ${nextExpiresAt})
+    `;
+  }
+
+  async recordExpiryAttemptFailure(orderId: string, now: Date): Promise<void> {
+    await this.prisma.$executeRaw`
+      UPDATE "orders"
+      SET "updated_at" = ${now}
+      WHERE "id" = ${orderId}
+        AND "order_status" = 'PENDING_PAYMENT'
+    `;
   }
 
   async confirmOrderPayment(input: {
@@ -799,153 +1243,291 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     providerReference: string;
     now: Date;
   }): Promise<ConfirmPaymentTxResult> {
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        const lockedRows = await tx.$queryRaw<LockedOrderRow[]>`
-          SELECT
-            "id",
-            "user_id" AS "userId",
-            "order_status" AS "orderStatus",
-            "payment_status" AS "paymentStatus",
-            "cancel_reason" AS "cancelReason"
-          FROM "orders"
-          WHERE "id" = ${input.orderId}
-          FOR UPDATE
-        `;
+    return this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<LockedOrderRow[]>`
+        SELECT
+          "id",
+          "order_number" AS "orderNumber",
+          "user_id" AS "userId",
+          "order_status" AS "orderStatus",
+          "payment_status" AS "paymentStatus",
+          "cancel_reason" AS "cancelReason"
+        FROM "orders"
+        WHERE "id" = ${input.orderId}
+        FOR UPDATE
+      `;
 
-        const locked = lockedRows[0];
-        if (!locked) {
-          throw new Error(`Order ${input.orderId} not found during confirm`);
+      const locked = lockedRows[0];
+      if (!locked) {
+        throw new Error(`Order ${input.orderId} not found during confirm`);
+      }
+
+      const existingSucceeded = await tx.payment.findFirst({
+        where: {
+          orderId: input.orderId,
+          status: "SUCCEEDED",
+        },
+        select: { id: true },
+      });
+
+      const action = classifyPaymentSuccess(
+        locked.orderStatus,
+        locked.paymentStatus,
+        locked.cancelReason,
+        existingSucceeded !== null,
+      );
+
+      if (action === "NOOP") {
+        const existing = await tx.order.findUniqueOrThrow({
+          where: { id: input.orderId },
+          include: ORDER_INCLUDE,
+        });
+        return { outcome: "NOOP", order: mapOrder(existing) };
+      }
+
+      const currentOrder = await tx.order.findUniqueOrThrow({
+        where: { id: input.orderId },
+        include: ORDER_INCLUDE,
+      });
+
+      if (action === "REFUND_REPLACED" || action === "RESUME_REFUND") {
+        await claimSucceededPaymentAttempt(tx, {
+          orderId: input.orderId,
+          providerReference: input.providerReference,
+          amount: currentOrder.totalAmount.toNumber(),
+          currency: currentOrder.currency,
+          now: input.now,
+        });
+        const claimedOrder = await tx.order.findUniqueOrThrow({
+          where: { id: input.orderId },
+          include: ORDER_INCLUDE,
+        });
+        return {
+          outcome: "NEEDS_REFUND",
+          order: mapOrder(claimedOrder),
+          reason:
+            locked.cancelReason === "REPLACED"
+              ? "REPLACED"
+              : "STOCK_UNAVAILABLE",
+        };
+      }
+
+      const sortedVariants = sortVariantQuantities(
+        currentOrder.items
+          .filter(
+            (item): item is typeof item & { variantId: string } =>
+              item.variantId !== null,
+          )
+          .map((item) => ({
+            variantId: item.variantId,
+            quantity: item.quantity,
+          })),
+      );
+
+      const lateReReserved = action === "RE_RESERVE_AND_CONFIRM";
+      if (lateReReserved) {
+        // Lock and inspect all variants in sorted variantId order BEFORE mutating
+        // so a stock shortfall never rolls back the order lock before claiming the refund.
+        let allStockAvailable = true;
+        for (const { variantId, quantity } of sortedVariants) {
+          const variantRows = await tx.$queryRaw<LockedVariantStockRow[]>`
+            SELECT
+              "id",
+              "stock_quantity" AS "stockQuantity"
+            FROM "product_variants"
+            WHERE "id" = ${variantId}
+            FOR UPDATE
+          `;
+          const variant = variantRows[0];
+          if (!variant || variant.stockQuantity < quantity) {
+            allStockAvailable = false;
+            break;
+          }
         }
 
-        const action = classifyPaymentSuccess(
-          locked.orderStatus,
-          locked.paymentStatus,
-          locked.cancelReason,
-        );
-
-        if (action === "NOOP") {
-          const existing = await tx.order.findUniqueOrThrow({
-            where: { id: input.orderId },
-            include: ORDER_INCLUDE,
+        if (!allStockAvailable) {
+          await claimSucceededPaymentAttempt(tx, {
+            orderId: input.orderId,
+            providerReference: input.providerReference,
+            amount: currentOrder.totalAmount.toNumber(),
+            currency: currentOrder.currency,
+            now: input.now,
           });
-          return { outcome: "NOOP", order: mapOrder(existing) };
-        }
-
-        if (action === "REFUND_REPLACED") {
-          const existing = await tx.order.findUniqueOrThrow({
+          const claimedOrder = await tx.order.findUniqueOrThrow({
             where: { id: input.orderId },
             include: ORDER_INCLUDE,
           });
           return {
             outcome: "NEEDS_REFUND",
-            order: mapOrder(existing),
-            reason: "REPLACED",
+            order: mapOrder(claimedOrder),
+            reason: "STOCK_UNAVAILABLE",
           };
         }
 
-        const items = await tx.orderItem.findMany({
-          where: { orderId: input.orderId },
-          select: { variantId: true, quantity: true },
-        });
-        const sortedVariants = sortVariantQuantities(
-          items
-            .filter(
-              (item): item is { variantId: string; quantity: number } =>
-                item.variantId !== null,
-            )
-            .map((item) => ({
-              variantId: item.variantId,
-              quantity: item.quantity,
-            })),
-        );
-
-        const lateReReserved = action === "RE_RESERVE_AND_CONFIRM";
-        if (lateReReserved) {
-          for (const { variantId, quantity } of sortedVariants) {
-            const affected = await tx.$executeRaw`
-              UPDATE "product_variants"
-              SET "stock_quantity" = "stock_quantity" - ${quantity}, "updated_at" = ${input.now}
-              WHERE "id" = ${variantId} AND "stock_quantity" >= ${quantity}
-            `;
-            if (affected !== 1) {
-              throw new LateReReserveFailedError();
-            }
-          }
+        for (const { variantId, quantity } of sortedVariants) {
+          await tx.$executeRaw`
+            UPDATE "product_variants"
+            SET "stock_quantity" = "stock_quantity" - ${quantity}, "updated_at" = ${input.now}
+            WHERE "id" = ${variantId} AND "stock_quantity" >= ${quantity}
+          `;
         }
-
-        const updated = await tx.order.update({
-          where: { id: input.orderId },
-          data: {
-            orderStatus: "CONFIRMED",
-            paymentStatus: "PAID",
-            paidAt: input.now,
-            transactionId: input.providerReference,
-            cancelledAt: null,
-            cancelReason: null,
-            updatedAt: input.now,
-          },
-          include: ORDER_INCLUDE,
-        });
-
-        await tx.payment.updateMany({
-          where: { providerReference: input.providerReference },
-          data: {
-            status: "SUCCEEDED",
-            failureCode: null,
-            failureMessage: null,
-            updatedAt: input.now,
-          },
-        });
-
-        await deletePurchasedCartItemsUnlocked(
-          tx,
-          locked.userId,
-          sortedVariants.map((item) => item.variantId),
-        );
-
-        return {
-          outcome: "CONFIRMED",
-          order: mapOrder(updated),
-          lateReReserved,
-        };
-      });
-    } catch (error) {
-      if (error instanceof LateReReserveFailedError) {
-        const order = await this.findOrderById(input.orderId);
-        if (!order) {
-          throw error;
-        }
-        return {
-          outcome: "NEEDS_REFUND",
-          order,
-          reason: "STOCK_UNAVAILABLE",
-        };
       }
-      throw error;
-    }
-  }
 
-  async markOrderRefundedAfterLateSuccess(input: {
-    orderId: string;
-    providerReference: string;
-  }): Promise<void> {
-    await this.prisma.$transaction([
-      this.prisma.order.update({
+      await tx.order.update({
         where: { id: input.orderId },
         data: {
-          paymentStatus: "REFUNDED",
+          orderStatus: "CONFIRMED",
+          paymentStatus: "PAID",
+          paidAt: input.now,
+          transactionId: input.providerReference,
+          cancelledAt: null,
+          cancelReason: null,
+          updatedAt: input.now,
         },
-      }),
-      this.prisma.payment.updateMany({
-        where: { providerReference: input.providerReference },
+      });
+
+      await claimSucceededPaymentAttempt(tx, {
+        orderId: input.orderId,
+        providerReference: input.providerReference,
+        amount: currentOrder.totalAmount.toNumber(),
+        currency: currentOrder.currency,
+        now: input.now,
+      });
+
+      await deletePurchasedCartItemsUnlocked(
+        tx,
+        locked.userId,
+        sortedVariants.map((item) => item.variantId),
+      );
+
+      const confirmedOrder = await tx.order.findUniqueOrThrow({
+        where: { id: input.orderId },
+        include: ORDER_INCLUDE,
+      });
+
+      return {
+        outcome: "CONFIRMED",
+        order: mapOrder(confirmedOrder),
+        lateReReserved,
+      };
+    });
+  }
+
+  async recordLateSuccessRefundState(input: {
+    orderId: string;
+    providerReference: string;
+    refundId: string;
+    refundStatus: PaymentRefundStatus;
+    refundFailureReason: string | null;
+    now: Date;
+  }): Promise<{ applied: boolean; order: OrderRecord }> {
+    return this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<LockedOrderRow[]>`
+        SELECT
+          "id",
+          "order_number" AS "orderNumber",
+          "user_id" AS "userId",
+          "order_status" AS "orderStatus",
+          "payment_status" AS "paymentStatus",
+          "cancel_reason" AS "cancelReason"
+        FROM "orders"
+        WHERE "id" = ${input.orderId}
+        FOR UPDATE
+      `;
+
+      const locked = lockedRows[0];
+      if (!locked) {
+        throw new Error(
+          `Order ${input.orderId} not found during refund update`,
+        );
+      }
+
+      const paymentRow = await tx.payment.findFirst({
+        where: {
+          orderId: input.orderId,
+          providerReference: input.providerReference,
+        },
+        select: {
+          id: true,
+          refundId: true,
+          refundStatus: true,
+        },
+      });
+
+      if (!paymentRow) {
+        const existingOrder = await tx.order.findUniqueOrThrow({
+          where: { id: input.orderId },
+          include: ORDER_INCLUDE,
+        });
+        return { applied: false, order: mapOrder(existingOrder) };
+      }
+
+      const currentStatusForRefund =
+        paymentRow.refundId === input.refundId ? paymentRow.refundStatus : null;
+
+      if (
+        !canTransitionRefundStatus(currentStatusForRefund, input.refundStatus)
+      ) {
+        const existingOrder = await tx.order.findUniqueOrThrow({
+          where: { id: input.orderId },
+          include: ORDER_INCLUDE,
+        });
+        return { applied: false, order: mapOrder(existingOrder) };
+      }
+
+      const failureReason =
+        input.refundStatus === "FAILED" || input.refundStatus === "CANCELED"
+          ? (input.refundFailureReason?.slice(0, 255) ?? null)
+          : null;
+
+      await tx.payment.update({
+        where: { id: paymentRow.id },
         data: {
           status: "SUCCEEDED",
           failureCode: null,
           failureMessage: null,
+          refundId: input.refundId,
+          refundStatus: input.refundStatus,
+          refundFailureReason: failureReason,
+          updatedAt: input.now,
         },
-      }),
-    ]);
+      });
+
+      if (
+        input.refundStatus === "SUCCEEDED" &&
+        locked.orderStatus === "CANCELLED" &&
+        locked.paymentStatus !== "PAID"
+      ) {
+        await tx.$executeRaw`
+          UPDATE "orders"
+          SET "payment_status" = 'REFUNDED',
+              "updated_at" = ${input.now}
+          WHERE "id" = ${input.orderId}
+            AND "order_status" = 'CANCELLED'
+            AND "payment_status" <> 'PAID'
+        `;
+      } else if (
+        (input.refundStatus === "FAILED" ||
+          input.refundStatus === "CANCELED") &&
+        locked.orderStatus === "CANCELLED" &&
+        locked.paymentStatus === "REFUNDED"
+      ) {
+        await tx.$executeRaw`
+          UPDATE "orders"
+          SET "payment_status" = 'UNPAID',
+              "updated_at" = ${input.now}
+          WHERE "id" = ${input.orderId}
+            AND "order_status" = 'CANCELLED'
+            AND "payment_status" = 'REFUNDED'
+        `;
+      }
+
+      const updatedOrder = await tx.order.findUniqueOrThrow({
+        where: { id: input.orderId },
+        include: ORDER_INCLUDE,
+      });
+      return { applied: true, order: mapOrder(updatedOrder) };
+    });
   }
 
   async findExpiredPendingOrderIds(
@@ -957,7 +1539,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         orderStatus: "PENDING_PAYMENT",
         expiresAt: { lt: now },
       },
-      orderBy: [{ expiresAt: "asc" }],
+      orderBy: [{ updatedAt: "asc" }, { expiresAt: "asc" }, { id: "asc" }],
       take: limit,
       select: { id: true },
     });

@@ -17,11 +17,20 @@ export type CheckoutOrderStatus =
 export type CheckoutPaymentStatus = "UNPAID" | "PAID" | "FAILED" | "REFUNDED";
 
 /** Reason an order was cancelled before fulfillment. */
-export type CheckoutCancelReason = "EXPIRED" | "REPLACED" | "PAYMENT_FAILED";
+export type CheckoutCancelReason =
+  "EXPIRED" | "REPLACED" | "PAYMENT_FAILED" | "PAYMENT_MISMATCH";
 
 /** Individual payment gateway attempt status. */
 export type CheckoutPaymentAttemptStatus =
   "PENDING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
+
+/** Lifecycle status of a refund issued against a succeeded payment attempt. */
+export type CheckoutPaymentRefundStatus =
+  "PENDING" | "SUCCEEDED" | "FAILED" | "CANCELED";
+
+/** Normalized refund status values returned by the payment gateway. */
+export type CheckoutGatewayRefundStatus =
+  "pending" | "requires_action" | "succeeded" | "failed" | "canceled";
 
 /** Cart line status relevant to checkout totals. */
 export type CheckoutLineStatus =
@@ -116,4 +125,8 @@ export interface VariantStockDelta {
 
 /** Outcome of classifying a `payment_intent.succeeded` event against an order's state. */
 export type LatePaymentSuccessAction =
-  "CONFIRM_PENDING" | "RE_RESERVE_AND_CONFIRM" | "REFUND_REPLACED" | "NOOP";
+  | "CONFIRM_PENDING"
+  | "RE_RESERVE_AND_CONFIRM"
+  | "REFUND_REPLACED"
+  | "RESUME_REFUND"
+  | "NOOP";

@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
+  AuthUser,
   CheckoutOrderStatusDto,
   CheckoutPayloadDto,
 } from "@crochet-peakz/shared";
+import { SessionProvider } from "../auth/session-provider";
+import { CartProvider } from "../cart/cart-provider";
 import { CurrencyProvider } from "../currency/currency-provider";
+import { useGuestCartStore } from "../../lib/cart/guest-cart-store";
 import { CheckoutClient } from "./checkout-client";
+import { CheckoutSkeleton } from "./checkout-skeleton";
 import { OrderCompleteClient } from "./order-complete-client";
 
 const mockPush = vi.fn();
@@ -112,6 +117,7 @@ function makeOrderStatus(
     ],
     lastPaymentFailure: null,
     cancelReason: null,
+    refundStatus: null,
     createdAt: "2026-12-01T10:00:00.000Z",
     ...overrides,
   };
@@ -379,6 +385,326 @@ describe("CheckoutClient component", () => {
       screen.getByRole("button", { name: /Pay ৳2,270/ }),
     ).toBeInTheDocument();
   });
+
+  it("redirects empty and unavailable carts to /cart, shows unavailable 409 branch, navigates on PAYMENT_IN_PROGRESS, and validates short phone on blur (AC-2, AC-4, AC-9, AC-10, AC-16, AC-18)", async () => {
+    const user = userEvent.setup();
+
+    // Empty cart redirects to /cart
+    const emptyView = render(
+      <CurrencyProvider currency="BDT">
+        <CheckoutClient
+          initialPayload={makePayload({
+            quote: {
+              lines: [],
+              subtotal: 0,
+              total: 170,
+              blockers: ["CART_EMPTY"],
+            },
+          })}
+          effectivePaymentMode="fake"
+          stripePublishableKey={null}
+        />
+      </CurrencyProvider>,
+    );
+    await waitFor(() => {
+      expect(mockReplace).toHaveBeenCalledWith("/cart");
+    });
+    emptyView.unmount();
+    mockReplace.mockReset();
+
+    // Unavailable 409 shows /cart link and disables Pay without auto-redirecting
+    const unavailableQuote = makePayload({
+      quote: {
+        lines: [],
+        subtotal: 0,
+        total: 170,
+        blockers: ["CART_HAS_UNAVAILABLE_ITEMS"],
+      },
+    }).quote;
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: {
+                message: "Items unavailable",
+                statusCode: 409,
+                code: "CHECKOUT_CHANGED",
+                details: { quote: unavailableQuote },
+              },
+            },
+            409,
+          ),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: {
+                message: "Payment already processing",
+                statusCode: 409,
+                code: "PAYMENT_IN_PROGRESS",
+                details: { orderNumber: "CP-261201-0099" },
+              },
+            },
+            409,
+          ),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(
+            {
+              error: {
+                message: "Too many attempts",
+                statusCode: 429,
+              },
+            },
+            429,
+            { "retry-after": "30" },
+          ),
+        ),
+    );
+
+    const completeAddress = {
+      fullName: "Nadia Rahman",
+      phone: "+8801711000000",
+      streetAddress: "House 12, Road 4",
+      city: "Dhaka",
+      countryCode: "BD",
+    };
+
+    const unavView = render(
+      <CurrencyProvider currency="BDT">
+        <CheckoutClient
+          initialPayload={makePayload({ prefillAddress: completeAddress })}
+          effectivePaymentMode="fake"
+          stripePublishableKey={null}
+        />
+      </CurrencyProvider>,
+    );
+
+    // Phone < 7 digits rejected inline on blur with programmatic aria-invalid
+    const phoneInput = screen.getByLabelText(/Phone/);
+    await user.clear(phoneInput);
+    await user.type(phoneInput, "123-45--");
+    await user.tab();
+    expect(phoneInput).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText(/at least 7 digits/i)).toBeInTheDocument();
+
+    // Restore valid phone and trigger 409 unavailable
+    await user.clear(phoneInput);
+    await user.type(phoneInput, "+8801711000000");
+    await user.click(screen.getByRole("button", { name: /Pay ৳1,970/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Some items in your cart are no longer available.",
+    );
+    expect(
+      screen.getByRole("link", { name: /Return to cart/i }),
+    ).toHaveAttribute("href", "/cart");
+    expect(screen.getByRole("button", { name: /Pay/ })).toBeDisabled();
+    expect(mockReplace).not.toHaveBeenCalled();
+    unavView.unmount();
+
+    // 409 PAYMENT_IN_PROGRESS pushes to /checkout/complete?order=...
+    const inProgressView = render(
+      <CurrencyProvider currency="BDT">
+        <CheckoutClient
+          initialPayload={makePayload({ prefillAddress: completeAddress })}
+          effectivePaymentMode="fake"
+          stripePublishableKey={null}
+        />
+      </CurrencyProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /Pay ৳1,970/ }));
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith(
+        "/checkout/complete?order=CP-261201-0099",
+      );
+    });
+
+    // 429 Retry-After displays wait seconds inline
+    await user.click(screen.getByRole("button", { name: /Pay ৳1,970/ }));
+    expect(await screen.findByText(/30 seconds/)).toBeInTheDocument();
+    inProgressView.unmount();
+  });
+
+  it("renders CheckoutSkeleton with an aria-busy loading surface (AC-2)", () => {
+    const { container } = render(<CheckoutSkeleton />);
+    expect(container.querySelector('[aria-busy="true"]')).toBeInTheDocument();
+  });
+
+  it("keeps a retryable error instead of redirecting to /cart when post merge requote fails on an initially empty quote (AC-2)", async () => {
+    const user = userEvent.setup();
+    const productId = "0194f3e0-1111-7abc-8def-012345678901";
+    const variantId = "0194f3e0-2222-7abc-8def-012345678902";
+    const customer: AuthUser = {
+      id: "0194f3e0-3333-7abc-8def-012345678903",
+      name: "Nadia Rahman",
+      email: "nadia@example.com",
+      role: "CUSTOMER",
+      avatarUrl: null,
+      emailVerified: true,
+    };
+
+    useGuestCartStore.getState().clearGuestCart();
+    useGuestCartStore.getState().addOrIncrementLine(productId, variantId);
+
+    const mergedPayload = makePayload();
+    let checkoutQuoteAttempts = 0;
+
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      if (url.includes("/api/auth/me")) {
+        return Promise.resolve(jsonResponse(customer));
+      }
+      if (url.includes("/api/cart/merge")) {
+        return Promise.resolve(
+          jsonResponse({
+            data: {
+              lines: mergedPayload.quote.lines.map(
+                ({ lineTotal: _lineTotal, ...cartLine }) => cartLine,
+              ),
+              adjustments: [],
+            },
+          }),
+        );
+      }
+      if (url.includes("/api/checkout")) {
+        checkoutQuoteAttempts += 1;
+        if (checkoutQuoteAttempts === 1) {
+          return Promise.resolve(
+            jsonResponse(
+              {
+                error: {
+                  message: "Temporary checkout quote outage",
+                  statusCode: 503,
+                },
+              },
+              503,
+            ),
+          );
+        }
+        return Promise.resolve(jsonResponse({ data: mergedPayload }));
+      }
+      return Promise.resolve(jsonResponse({ data: { lines: [] } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      render(
+        <SessionProvider>
+          <CartProvider>
+            <CurrencyProvider currency="BDT">
+              <CheckoutClient
+                initialPayload={makePayload({
+                  quote: {
+                    lines: [],
+                    subtotal: 0,
+                    total: 170,
+                    blockers: ["CART_EMPTY"],
+                  },
+                })}
+                effectivePaymentMode="fake"
+                stripePublishableKey={null}
+              />
+            </CurrencyProvider>
+          </CartProvider>
+        </SessionProvider>,
+      );
+
+      // Must show a visible retryable error alert and MUST NOT redirect to /cart
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /Temporary checkout quote outage|Could not refresh/i,
+      );
+      expect(mockReplace).not.toHaveBeenCalled();
+
+      // Clicking Try again retries the checkout requote and recovers the merged cart
+      const retryButton = screen.getByRole("button", { name: /Try again/i });
+      await user.click(retryButton);
+
+      expect(
+        await screen.findByText("Sunflower Amigurumi Bear"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Pay ৳1,970/ }),
+      ).toBeInTheDocument();
+      expect(mockReplace).not.toHaveBeenCalled();
+    } finally {
+      useGuestCartStore.getState().clearGuestCart();
+    }
+  });
+
+  it("requotes and surfaces the drift alert when 409 CHECKOUT_CHANGED omits details.quote", async () => {
+    const user = userEvent.setup();
+    const baseLine = makePayload().quote.lines[0];
+    if (!baseLine) {
+      throw new Error("Expected default checkout line");
+    }
+    const updatedPayload = makePayload({
+      quote: {
+        lines: [{ ...baseLine, unitPriceBdt: 2100, lineTotal: 2100 }],
+        subtotal: 2100,
+        total: 2270,
+      },
+    });
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes("/api/checkout/orders") && init?.method === "POST") {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              error: {
+                message:
+                  "Your order changed. Review the new total and press Pay again.",
+                statusCode: 409,
+                code: "CHECKOUT_CHANGED",
+              },
+            },
+            409,
+          ),
+        );
+      }
+      if (url.includes("/api/checkout")) {
+        return Promise.resolve(jsonResponse({ data: updatedPayload }));
+      }
+      return Promise.resolve(jsonResponse({ data: { lines: [] } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <CurrencyProvider currency="BDT">
+        <CheckoutClient
+          initialPayload={makePayload()}
+          effectivePaymentMode="fake"
+          stripePublishableKey={null}
+        />
+      </CurrencyProvider>,
+    );
+
+    await user.type(screen.getByLabelText(/Street address/i), "12 Rose Lane");
+    await user.type(screen.getByLabelText(/City/i), "Dhaka");
+
+    await user.click(screen.getByRole("button", { name: /Pay ৳1,970/ }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your order changed. Review the new total and press Pay again.",
+    );
+    expect(
+      await screen.findByRole("button", { name: /Pay ৳2,270/ }),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("OrderCompleteClient component (AC-15)", () => {
@@ -484,6 +810,35 @@ describe("OrderCompleteClient component (AC-15)", () => {
         }),
         expectedText: "This order was replaced by a newer checkout.",
       },
+      {
+        order: makeOrderStatus({
+          orderStatus: "CANCELLED",
+          paymentStatus: "UNPAID",
+          cancelReason: "REPLACED",
+          refundStatus: "PENDING",
+        }),
+        expectedText:
+          "We're processing your refund because your order could not be confirmed. This page will update shortly.",
+      },
+      {
+        order: makeOrderStatus({
+          orderStatus: "CANCELLED",
+          paymentStatus: "UNPAID",
+          cancelReason: "EXPIRED",
+          refundStatus: "FAILED",
+        }),
+        expectedText:
+          "We could not complete your automatic refund. Please contact support with your order number.",
+      },
+      {
+        order: makeOrderStatus({
+          orderStatus: "CANCELLED",
+          paymentStatus: "FAILED",
+          cancelReason: "PAYMENT_MISMATCH",
+        }),
+        expectedText:
+          "Your payment could not be verified automatically. Please contact support with your order number.",
+      },
     ];
 
     for (const testCase of cases) {
@@ -502,6 +857,308 @@ describe("OrderCompleteClient component (AC-15)", () => {
         ).toHaveAttribute("href", testCase.expectedLink.href);
       }
       view.unmount();
+    }
+  });
+
+  it("polls pending orders every 2s for 30s then every 10s, stops on CONFIRMED, and times out after 10 minutes with fallback failure copy (AC-15)", async () => {
+    vi.useFakeTimers();
+    try {
+      // Fallback failure copy when failure message is blank
+      const blankFailureView = render(
+        <OrderCompleteClient
+          initialOrder={makeOrderStatus({
+            orderStatus: "PENDING_PAYMENT",
+            paymentStatus: "UNPAID",
+            lastPaymentFailure: { code: "card_declined", message: "" },
+          })}
+        />,
+      );
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Your payment didn't go through: Your card could not be charged",
+      );
+      blankFailureView.unmount();
+
+      // Pending order transitions to CONFIRMED on poll and stops polling
+      const fetchPollMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse({
+            data: makeOrderStatus({
+              orderStatus: "PENDING_PAYMENT",
+              paymentStatus: "UNPAID",
+            }),
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            data: makeOrderStatus({
+              orderStatus: "CONFIRMED",
+              paymentStatus: "PAID",
+            }),
+          }),
+        );
+      vi.stubGlobal("fetch", fetchPollMock);
+
+      const confirmView = render(
+        <OrderCompleteClient
+          initialOrder={makeOrderStatus({
+            orderStatus: "PENDING_PAYMENT",
+            paymentStatus: "UNPAID",
+          })}
+        />,
+      );
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "We're still confirming your payment. This page will update, or check back in a minute.",
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(fetchPollMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(fetchPollMock).toHaveBeenCalledTimes(2);
+      expect(
+        screen.getByRole("heading", { name: "Payment received" }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Payment received for order CP-261201-0001.",
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(fetchPollMock).toHaveBeenCalledTimes(2);
+      confirmView.unmount();
+
+      // Pending order times out after 10 minutes and announces timeout copy
+      const alwaysPendingMock = vi.fn(() =>
+        Promise.resolve(
+          jsonResponse({
+            data: makeOrderStatus({
+              orderStatus: "PENDING_PAYMENT",
+              paymentStatus: "UNPAID",
+            }),
+          }),
+        ),
+      );
+      vi.stubGlobal("fetch", alwaysPendingMock);
+
+      const timeoutView = render(
+        <OrderCompleteClient
+          initialOrder={makeOrderStatus({
+            orderStatus: "PENDING_PAYMENT",
+            paymentStatus: "UNPAID",
+          })}
+        />,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 10_000);
+      });
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Still waiting on payment confirmation. Check back shortly or contact support with your order number.",
+      );
+      const callsAtTimeout = alwaysPendingMock.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(alwaysPendingMock.mock.calls.length).toBe(callsAtTimeout);
+      timeoutView.unmount();
+
+      // Pending refund keeps polling until Stripe confirms REFUNDED, then stops
+      const refundPollMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse({
+            data: makeOrderStatus({
+              orderStatus: "CANCELLED",
+              paymentStatus: "UNPAID",
+              cancelReason: "REPLACED",
+              refundStatus: "PENDING",
+            }),
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            data: makeOrderStatus({
+              orderStatus: "CANCELLED",
+              paymentStatus: "REFUNDED",
+              cancelReason: "REPLACED",
+              refundStatus: "SUCCEEDED",
+            }),
+          }),
+        );
+      vi.stubGlobal("fetch", refundPollMock);
+
+      const refundView = render(
+        <OrderCompleteClient
+          initialOrder={makeOrderStatus({
+            orderStatus: "CANCELLED",
+            paymentStatus: "UNPAID",
+            cancelReason: "REPLACED",
+            refundStatus: "PENDING",
+          })}
+        />,
+      );
+      expect(
+        screen.getByRole("heading", { name: "Processing refund" }),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(refundPollMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(refundPollMock).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Your payment was refunded because an item sold out while you were paying.",
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(refundPollMock).toHaveBeenCalledTimes(2);
+      refundView.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for CartProvider account readiness before broadcasting cart sync on a full page confirmed return (AC-15)", async () => {
+    const postedMessages: Array<{ channel: string; payload: unknown }> = [];
+
+    class MockBroadcastChannel {
+      readonly name: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor(name: string) {
+        this.name = name;
+      }
+      postMessage(payload: unknown): void {
+        postedMessages.push({ channel: this.name, payload });
+      }
+      close(): void {
+        // noop
+      }
+    }
+
+    vi.stubGlobal("BroadcastChannel", MockBroadcastChannel);
+
+    const customer: AuthUser = {
+      id: "0194f3e0-9999-7abc-8def-012345678999",
+      name: "Nadia Rahman",
+      email: "nadia@example.com",
+      role: "CUSTOMER",
+      avatarUrl: null,
+      emailVerified: true,
+    };
+
+    let resolveSession!: (response: Response) => void;
+    const sessionPromise = new Promise<Response>((resolve) => {
+      resolveSession = resolve;
+    });
+
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes("/api/auth/me")) {
+        return sessionPromise;
+      }
+      if (url.includes("/api/cart")) {
+        return Promise.resolve(jsonResponse({ data: { lines: [] } }));
+      }
+      return Promise.resolve(jsonResponse({ data: {} }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <SessionProvider>
+        <CartProvider>
+          <OrderCompleteClient
+            initialOrder={makeOrderStatus({
+              orderStatus: "CONFIRMED",
+              paymentStatus: "PAID",
+            })}
+          />
+        </CartProvider>
+      </SessionProvider>,
+    );
+
+    // While session is still loading, CartProvider is in visitor mode -> no cp_cart broadcast yet
+    expect(postedMessages).toHaveLength(0);
+
+    // Resolve the delayed session so CartProvider transitions into account mode
+    await act(async () => {
+      resolveSession(jsonResponse(customer));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(postedMessages).toHaveLength(1);
+      expect(postedMessages[0]).toMatchObject({
+        channel: "cp_cart",
+        payload: {
+          type: "sync",
+          userId: customer.id,
+        },
+      });
+    });
+  });
+
+  it("shows a subtle refresh warning when a status poll fails and clears it when polling recovers", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("network offline"))
+        .mockResolvedValueOnce(
+          jsonResponse({
+            data: makeOrderStatus({
+              orderStatus: "PENDING_PAYMENT",
+              paymentStatus: "UNPAID",
+            }),
+          }),
+        );
+      vi.stubGlobal("fetch", fetchMock);
+
+      render(
+        <OrderCompleteClient
+          initialOrder={makeOrderStatus({
+            orderStatus: "PENDING_PAYMENT",
+            paymentStatus: "UNPAID",
+          })}
+        />,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByText(
+          "Having trouble refreshing your order status. Still checking...",
+        ),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(
+        screen.queryByText(
+          "Having trouble refreshing your order status. Still checking...",
+        ),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

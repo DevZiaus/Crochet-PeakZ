@@ -30,6 +30,14 @@ const STRIPE_REDIRECT_SECRET_PARAMS = [
   "redirect_status",
 ] as const;
 
+function isPendingRefundOrder(order: CheckoutOrderStatusDto): boolean {
+  return (
+    order.orderStatus === "CANCELLED" &&
+    order.paymentStatus === "UNPAID" &&
+    order.refundStatus === "PENDING"
+  );
+}
+
 function shouldKeepPolling(
   order: CheckoutOrderStatusDto,
   timedOut: boolean,
@@ -37,8 +45,11 @@ function shouldKeepPolling(
   if (timedOut) {
     return false;
   }
-  if (order.orderStatus === "CONFIRMED" || order.orderStatus === "CANCELLED") {
+  if (order.orderStatus === "CONFIRMED") {
     return false;
+  }
+  if (order.orderStatus === "CANCELLED") {
+    return isPendingRefundOrder(order);
   }
   if (
     order.orderStatus === "PENDING_PAYMENT" &&
@@ -49,9 +60,23 @@ function shouldKeepPolling(
   return true;
 }
 
-function getCancelledCopy(order: CheckoutOrderStatusDto): string {
+function getCancelledCopy(
+  order: CheckoutOrderStatusDto,
+  timedOut: boolean,
+): string {
   if (order.paymentStatus === "REFUNDED") {
     return "Your payment was refunded because an item sold out while you were paying.";
+  }
+  if (order.refundStatus === "PENDING") {
+    return timedOut
+      ? "Your refund is still processing. Check back shortly or contact support with your order number."
+      : "We're processing your refund because your order could not be confirmed. This page will update shortly.";
+  }
+  if (order.refundStatus === "FAILED" || order.refundStatus === "CANCELED") {
+    return "We could not complete your automatic refund. Please contact support with your order number.";
+  }
+  if (order.cancelReason === "PAYMENT_MISMATCH") {
+    return "Your payment could not be verified automatically. Please contact support with your order number.";
   }
   if (order.cancelReason === "EXPIRED") {
     return "This order expired before payment finished. Your cart still has your items.";
@@ -73,7 +98,7 @@ function getStatusAnnouncement(
     return `Payment received for order ${order.orderNumber}.`;
   }
   if (order.orderStatus === "CANCELLED") {
-    return getCancelledCopy(order);
+    return getCancelledCopy(order, timedOut);
   }
   if (order.lastPaymentFailure !== null) {
     const reason =
@@ -101,13 +126,14 @@ export function OrderCompleteClient({
   const cart = useOptionalCart();
   const [order, setOrder] = useState<CheckoutOrderStatusDto>(initialOrder);
   const [timedOut, setTimedOut] = useState(false);
+  const [pollError, setPollError] = useState(false);
   const [announcement, setAnnouncement] = useState(() =>
     getStatusAnnouncement(initialOrder, false),
   );
   const pollStartRef = useRef<number | null>(null);
   const cartClearedRef = useRef(false);
   const lastStatusKeyRef = useRef(
-    `${initialOrder.orderStatus}:${initialOrder.paymentStatus}:${initialOrder.lastPaymentFailure?.message ?? ""}:false`,
+    `${initialOrder.orderStatus}:${initialOrder.paymentStatus}:${initialOrder.refundStatus ?? ""}:${initialOrder.lastPaymentFailure?.message ?? ""}:false`,
   );
 
   // Strip Stripe redirect secret parameters from the browser URL on mount (AC-15).
@@ -129,17 +155,23 @@ export function OrderCompleteClient({
     }
   }, []);
 
-  // Refresh CartProvider and broadcast across tabs once payment confirms (AC-15).
+  // Refresh CartProvider and broadcast across tabs once payment confirms and
+  // account mode is ready (AC-15).
   useEffect(() => {
-    if (order.orderStatus === "CONFIRMED" && !cartClearedRef.current) {
+    if (
+      order.orderStatus === "CONFIRMED" &&
+      cart?.mode === "account" &&
+      cart.accountReady &&
+      !cartClearedRef.current
+    ) {
       cartClearedRef.current = true;
-      void cart?.notifyCartChanged();
+      void cart.notifyCartChanged();
     }
   }, [cart, order.orderStatus]);
 
   // Announce meaningful status changes in a polite live region (AC-15).
   useEffect(() => {
-    const nextKey = `${order.orderStatus}:${order.paymentStatus}:${order.lastPaymentFailure?.message ?? ""}:${String(timedOut)}`;
+    const nextKey = `${order.orderStatus}:${order.paymentStatus}:${order.refundStatus ?? ""}:${order.lastPaymentFailure?.message ?? ""}:${String(timedOut)}`;
     if (nextKey !== lastStatusKeyRef.current) {
       lastStatusKeyRef.current = nextKey;
       setAnnouncement(getStatusAnnouncement(order, timedOut));
@@ -178,12 +210,14 @@ export function OrderCompleteClient({
             if (cancelled) {
               return;
             }
+            setPollError(false);
             setOrder(latest);
             if (shouldKeepPolling(latest, false)) {
               scheduleNext();
             }
           } catch {
             if (!cancelled) {
+              setPollError(true);
               scheduleNext();
             }
           }
@@ -202,6 +236,7 @@ export function OrderCompleteClient({
   }, [order, timedOut]);
 
   const isConfirmed = order.orderStatus === "CONFIRMED";
+  const isRefundPending = isPendingRefundOrder(order);
   const isCancelled = order.orderStatus === "CANCELLED";
   const isPendingFailure =
     order.orderStatus === "PENDING_PAYMENT" &&
@@ -234,7 +269,7 @@ export function OrderCompleteClient({
                 <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-success/15 text-success">
                   <CheckCircle2 className="size-6" aria-hidden="true" />
                 </div>
-              ) : isCancelled || isPendingFailure ? (
+              ) : (isCancelled && !isRefundPending) || isPendingFailure ? (
                 <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-destructive/15 text-destructive">
                   <AlertCircle className="size-6" aria-hidden="true" />
                 </div>
@@ -255,11 +290,13 @@ export function OrderCompleteClient({
                 <h1 className="font-heading text-2xl font-semibold text-foreground sm:text-3xl">
                   {isConfirmed
                     ? "Payment received"
-                    : isCancelled
-                      ? "Order cancelled"
-                      : isPendingFailure
-                        ? "Payment did not go through"
-                        : "Confirming payment"}
+                    : isRefundPending
+                      ? "Processing refund"
+                      : isCancelled
+                        ? "Order cancelled"
+                        : isPendingFailure
+                          ? "Payment did not go through"
+                          : "Confirming payment"}
                 </h1>
 
                 <p className="text-sm text-muted-foreground sm:text-base">
@@ -269,7 +306,7 @@ export function OrderCompleteClient({
                       confirmed.
                     </>
                   ) : isCancelled ? (
-                    getCancelledCopy(order)
+                    getCancelledCopy(order, timedOut)
                   ) : isPendingFailure ? (
                     <>
                       Your payment didn&apos;t go through:{" "}
@@ -282,6 +319,12 @@ export function OrderCompleteClient({
                     "We're still confirming your payment. This page will update, or check back in a minute."
                   )}
                 </p>
+                {pollError && !timedOut && shouldKeepPolling(order, false) ? (
+                  <p className="text-xs text-muted-foreground">
+                    Having trouble refreshing your order status. Still
+                    checking...
+                  </p>
+                ) : null}
               </div>
             </div>
 

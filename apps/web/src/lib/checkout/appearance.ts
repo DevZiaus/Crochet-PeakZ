@@ -11,8 +11,18 @@ import type { Appearance } from "@stripe/stripe-js";
  * values during initial mount).
  */
 export function buildStripeAppearance(isDark: boolean): Appearance {
+  // React runs child effects before `next-themes` updates `data-theme` on
+  // `<html>`. Only read live computed CSS tokens when the DOM attribute
+  // already matches `isDark`; otherwise use the exact matching fallback tokens
+  // so toggling themes never paints stale colors into Stripe's iframe.
+  const domTheme =
+    typeof document !== "undefined"
+      ? document.documentElement.getAttribute("data-theme")
+      : null;
+  const domMatchesTheme = isDark ? domTheme === "dark" : domTheme !== "dark";
+
   const readToken = (name: string, fallback: string): string => {
-    if (typeof window === "undefined") {
+    if (typeof window === "undefined" || !domMatchesTheme) {
       return fallback;
     }
     const value = window

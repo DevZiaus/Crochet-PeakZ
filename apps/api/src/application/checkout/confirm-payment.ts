@@ -1,11 +1,14 @@
-import type { CheckoutCurrency } from "../../domain/checkout/index.js";
-import { toMinorUnits } from "../../domain/checkout/index.js";
+import {
+  mapGatewayRefundStatus,
+  toMinorUnits,
+} from "../../domain/checkout/index.js";
 import type {
   CheckoutClock,
   CheckoutLogger,
   CheckoutRepository,
   OrderRecord,
   PaymentGateway,
+  RefundSnapshot,
 } from "./ports.js";
 
 /** Dependencies required by the idempotent payment confirmation use case. */
@@ -21,7 +24,7 @@ export interface ConfirmPaymentInput {
   orderId: string;
   providerReference: string;
   amountReceivedMinor: number;
-  currency: CheckoutCurrency;
+  currency: string;
   source: "webhook" | "reconcile" | "sweep";
 }
 
@@ -32,6 +35,19 @@ export type ConfirmPaymentResult =
       outcome: "REFUNDED";
       order: OrderRecord;
       reason: "REPLACED" | "STOCK_UNAVAILABLE";
+    }
+  | {
+      outcome: "REFUND_PENDING";
+      order: OrderRecord;
+      reason: "REPLACED" | "STOCK_UNAVAILABLE";
+      refundId: string;
+    }
+  | {
+      outcome: "REFUND_FAILED";
+      order: OrderRecord;
+      reason: "REPLACED" | "STOCK_UNAVAILABLE";
+      refundId: string;
+      failureReason: string | null;
     }
   | { outcome: "NOOP"; order: OrderRecord }
   | { outcome: "MISMATCH"; order: OrderRecord };
@@ -93,28 +109,73 @@ export async function confirmPayment(
   }
 
   if (txResult.outcome === "NEEDS_REFUND") {
-    const idempotencyKey = `refund:${input.providerReference}`;
-    const refund = await deps.gateway.refundPaymentIntent(
-      input.providerReference,
-      idempotencyKey,
+    const existingPayment = txResult.order.payments.find(
+      (payment) => payment.providerReference === input.providerReference,
     );
-    await deps.checkout.markOrderRefundedAfterLateSuccess({
+    const idempotencyKey = `refund:${input.providerReference}`;
+    const refund: RefundSnapshot = existingPayment?.refundId
+      ? await deps.gateway.retrieveRefund(existingPayment.refundId)
+      : await deps.gateway.refundPaymentIntent(
+          input.providerReference,
+          idempotencyKey,
+        );
+    const refundStatus = mapGatewayRefundStatus(refund.status);
+    const persisted = await deps.checkout.recordLateSuccessRefundState({
       orderId: txResult.order.id,
       providerReference: input.providerReference,
+      refundId: refund.id,
+      refundStatus,
+      refundFailureReason: refund.failureReason,
+      now: deps.clock.now(),
     });
-    deps.logger.warn("checkout.late_success_refunded", {
-      orderNumber: txResult.order.orderNumber,
+
+    if (refundStatus === "SUCCEEDED") {
+      deps.logger.warn("checkout.late_success_refunded", {
+        orderNumber: persisted.order.orderNumber,
+        paymentIntentId: input.providerReference,
+        refundId: refund.id,
+        reason: txResult.reason,
+        source: input.source,
+      });
+      return {
+        outcome: "REFUNDED",
+        order: persisted.order,
+        reason: txResult.reason,
+      };
+    }
+
+    if (refundStatus === "PENDING") {
+      deps.logger.warn("checkout.late_success_refund_pending", {
+        orderNumber: persisted.order.orderNumber,
+        paymentIntentId: input.providerReference,
+        refundId: refund.id,
+        gatewayStatus: refund.status,
+        reason: txResult.reason,
+        source: input.source,
+      });
+      return {
+        outcome: "REFUND_PENDING",
+        order: persisted.order,
+        reason: txResult.reason,
+        refundId: refund.id,
+      };
+    }
+
+    deps.logger.error("checkout.late_success_refund_failed", {
+      orderNumber: persisted.order.orderNumber,
       paymentIntentId: input.providerReference,
-      refundId: refund.refundId,
+      refundId: refund.id,
+      refundStatus,
+      failureReason: refund.failureReason,
       reason: txResult.reason,
       source: input.source,
     });
-    const refreshed =
-      (await deps.checkout.findOrderById(txResult.order.id)) ?? txResult.order;
     return {
-      outcome: "REFUNDED",
-      order: refreshed,
+      outcome: "REFUND_FAILED",
+      order: persisted.order,
       reason: txResult.reason,
+      refundId: refund.id,
+      failureReason: refund.failureReason,
     };
   }
 

@@ -2,8 +2,8 @@
  * Prisma seed script for Crochet PeakZ.
  *
  * Loads realistic test data: 2 users (1 admin, 1 customer), 3 categories
- * (1 nested), 5 products with variants and images, 1 coupon, 1 shipping
- * zone, and 3 store settings entries.
+ * (1 nested), 5 products with variants and images, 1 coupon, 2 shipping
+ * zones, and 3 store settings entries.
  *
  * Satisfies AC-9 and AC-10 from spec 0002.
  */

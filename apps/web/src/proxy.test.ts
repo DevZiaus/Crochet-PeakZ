@@ -367,6 +367,67 @@ describe("admin guard", () => {
   });
 });
 
+describe("checkout session guard (spec 0009 AC-1, AC-15, AC-16)", () => {
+  it("redirects signed out callers on /checkout and /checkout/complete to sign in preserving query string", async () => {
+    const checkoutRes = await proxy(request("/checkout"));
+    expect(checkoutRes.status).toBe(307);
+    expect(redirectTarget(checkoutRes)).toBe("/login?next=%2Fcheckout");
+
+    const completeRes = await proxy(
+      request("/checkout/complete?order=CP-261201-0001"),
+    );
+    expect(completeRes.status).toBe(307);
+    expect(redirectTarget(completeRes)).toBe(
+      "/login?next=%2Fcheckout%2Fcomplete%3Forder%3DCP-261201-0001",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("allows both CUSTOMER and ADMIN accounts through /checkout and /checkout/complete with noindex header", async () => {
+    const customerRes = await proxy(
+      request("/checkout", "cp_access=customer-token"),
+    );
+    expect(customerRes.status).toBe(200);
+    expect(customerRes.headers.get("location")).toBeNull();
+    expect(customerRes.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+
+    const adminRes = await proxy(
+      request(
+        "/checkout/complete?order=CP-261201-0001",
+        "cp_access=admin-token",
+      ),
+    );
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.headers.get("location")).toBeNull();
+    expect(adminRes.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+  });
+
+  it("rotates an expired access cookie transparently on /checkout and /checkout/complete", async () => {
+    const response = await proxy(
+      request(
+        "/checkout/complete?order=CP-261201-0001",
+        "cp_access=expired-token; cp_refresh=customer-refresh",
+      ),
+    );
+
+    expect(response.status).toBe(200);
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
+      "/api/auth/me",
+      "/api/auth/refresh",
+      "/api/auth/me",
+    ]);
+    expect(response.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("cp_access=customer-token"),
+        expect.stringContaining("cp_refresh=new-refresh"),
+      ]),
+    );
+    expect(response.headers.get("x-middleware-request-cookie")).toContain(
+      "cp_access=customer-token",
+    );
+  });
+});
+
 describe("noindex header", () => {
   it.each([
     "/login",

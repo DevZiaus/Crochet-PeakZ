@@ -46,6 +46,9 @@ services:
       CONTACT_EMAIL: ${CONTACT_EMAIL:-}
       # Product catalog images (required; the API fails fast when it is missing).
       CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      # Payments (Stripe; required in production, the API fails fast when missing).
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
     ports:
       # The raw API trusts X-Forwarded-For from the web proxy. Keep the direct
       # port on loopback so a caller cannot reach it and forge that header.
@@ -72,6 +75,8 @@ services:
       PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:-}
       WEB_APP_URL: ${WEB_APP_URL:-http://localhost:3000}
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+      # Payments (Stripe; read at runtime and validated on production startup).
+      NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:-}
     ports:
       # The auth proxy trusts the client address headers added by the edge
       # proxy. Keep the direct port on loopback so those headers cannot be

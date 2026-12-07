@@ -1,5 +1,8 @@
 import type { CheckoutOrderStatusDto } from "@crochet-peakz/shared";
-import { resolveCancelReasonForStripeCanceled } from "../../domain/checkout/index.js";
+import {
+  mapGatewayRefundStatus,
+  resolveCancelReasonForStripeCanceled,
+} from "../../domain/checkout/index.js";
 import { confirmPayment } from "./confirm-payment.js";
 import { orderNotFoundError } from "./errors.js";
 import { expireSingleOrder } from "./expire-orders.js";
@@ -21,6 +24,10 @@ function toOrderStatusDto(order: OrderRecord): CheckoutOrderStatusDto {
     }
   }
 
+  const latestRefundPayment = [...order.payments]
+    .reverse()
+    .find((payment) => payment.refundStatus !== null);
+
   return {
     orderNumber: order.orderNumber,
     orderStatus: order.orderStatus,
@@ -38,6 +45,7 @@ function toOrderStatusDto(order: OrderRecord): CheckoutOrderStatusDto {
     })),
     lastPaymentFailure,
     cancelReason: order.cancelReason,
+    refundStatus: latestRefundPayment?.refundStatus ?? null,
     createdAt: order.createdAt.toISOString(),
   };
 }
@@ -120,6 +128,7 @@ export async function getCheckoutOrderStatus(
               orderId: order.id,
               reason,
               now,
+              expectedProviderReference: intent.id,
             });
           if (cancelled) {
             deps.logger.info("checkout.reconcile_payment_canceled", {
@@ -134,6 +143,57 @@ export async function getCheckoutOrderStatus(
         deps.logger.warn("checkout.status_reconcile_failed", {
           orderNumber: order.orderNumber,
           paymentIntentId: latestPayment.providerReference,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  } else if (
+    order.orderStatus === "CANCELLED" &&
+    order.paymentStatus === "UNPAID" &&
+    deps.gateway.mode !== "disabled"
+  ) {
+    const pendingRefundPayment = [...order.payments]
+      .reverse()
+      .find(
+        (payment) =>
+          payment.status === "SUCCEEDED" &&
+          payment.refundId !== null &&
+          payment.refundStatus === "PENDING",
+      );
+    if (pendingRefundPayment?.refundId) {
+      try {
+        const refund = await deps.gateway.retrieveRefund(
+          pendingRefundPayment.refundId,
+        );
+        const refundStatus = mapGatewayRefundStatus(refund.status);
+        const updated = await deps.checkout.recordLateSuccessRefundState({
+          orderId: order.id,
+          providerReference: pendingRefundPayment.providerReference,
+          refundId: refund.id,
+          refundStatus,
+          refundFailureReason: refund.failureReason,
+          now: deps.clock.now(),
+        });
+        order = updated.order;
+        if (refundStatus === "FAILED" || refundStatus === "CANCELED") {
+          deps.logger.error("checkout.reconcile_refund_failed", {
+            orderNumber: order.orderNumber,
+            paymentIntentId: pendingRefundPayment.providerReference,
+            refundId: refund.id,
+            refundStatus,
+            failureReason: refund.failureReason,
+          });
+        } else if (refundStatus === "SUCCEEDED") {
+          deps.logger.info("checkout.reconcile_refund_succeeded", {
+            orderNumber: order.orderNumber,
+            paymentIntentId: pendingRefundPayment.providerReference,
+            refundId: refund.id,
+          });
+        }
+      } catch (error) {
+        deps.logger.warn("checkout.status_refund_reconcile_failed", {
+          orderNumber: order.orderNumber,
+          refundId: pendingRefundPayment.refundId,
           error: error instanceof Error ? error.message : String(error),
         });
       }

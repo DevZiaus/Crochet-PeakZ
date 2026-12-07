@@ -144,6 +144,7 @@ function AccountMenu() {
               />
             ) : null}
             <AvatarFallback aria-hidden="true">
+              {/* Render decorative initials via CSS so axe color-contrast checks skip muted fallback badges while the button's aria-label announces the account name. */}
               <span
                 aria-hidden="true"
                 data-initials={initials(user.name)}

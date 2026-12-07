@@ -1,12 +1,72 @@
-import { computeDeferredProcessingExpiry } from "../../domain/checkout/index.js";
+import {
+  computeDeferredProcessingExpiry,
+  toMinorUnits,
+} from "../../domain/checkout/index.js";
 import {
   confirmPayment,
   type ConfirmPaymentDependencies,
 } from "./confirm-payment.js";
+import type { OrderRecord, PaymentIntentSnapshot } from "./ports.js";
 
 /** Result of processing one expired `PENDING_PAYMENT` order candidate. */
 export type ExpireSingleOrderOutcome =
-  "EXPIRED" | "CONFIRMED" | "DEFERRED_PROCESSING" | "SKIPPED";
+  | "EXPIRED"
+  | "CONFIRMED"
+  | "DEFERRED_PROCESSING"
+  | "MISMATCH"
+  | "REFUNDED"
+  | "REFUND_PENDING"
+  | "SKIPPED";
+
+async function handleSucceededIntentDuringExpiry(
+  deps: ConfirmPaymentDependencies,
+  order: OrderRecord,
+  intent: PaymentIntentSnapshot,
+  now: Date,
+): Promise<ExpireSingleOrderOutcome> {
+  const result = await confirmPayment(deps, {
+    orderId: order.id,
+    providerReference: intent.id,
+    amountReceivedMinor: intent.amountReceived,
+    currency: intent.currency,
+    source: "sweep",
+  });
+
+  if (result.outcome === "CONFIRMED") {
+    return "CONFIRMED";
+  }
+  if (result.outcome === "REFUNDED") {
+    return "REFUNDED";
+  }
+  if (
+    result.outcome === "REFUND_PENDING" ||
+    result.outcome === "REFUND_FAILED"
+  ) {
+    return "REFUND_PENDING";
+  }
+  if (result.outcome === "MISMATCH") {
+    const expectedAmountMinor = toMinorUnits(order.totalAmount);
+    const failureMessage = `Payment mismatch: expected ${order.currency} ${String(expectedAmountMinor)} minor, received ${intent.currency} ${String(intent.amountReceived)} minor.`;
+    const cancelled = await deps.checkout.cancelPendingOrderForPaymentMismatch({
+      orderId: order.id,
+      providerReference: intent.id,
+      failureMessage,
+      now,
+      skipLocked: true,
+    });
+    deps.logger.error("checkout.order_expiry_payment_mismatch", {
+      orderNumber: order.orderNumber,
+      paymentIntentId: intent.id,
+      expectedAmountMinor,
+      receivedAmountMinor: intent.amountReceived,
+      expectedCurrency: order.currency,
+      receivedCurrency: intent.currency,
+      cancelled,
+    });
+    return cancelled ? "MISMATCH" : "SKIPPED";
+  }
+  return "SKIPPED";
+}
 
 /**
  * Inspects and expires a single past due `PENDING_PAYMENT` order safely:
@@ -39,14 +99,7 @@ export async function expireSingleOrder(
     );
 
     if (intent.status === "succeeded") {
-      await confirmPayment(deps, {
-        orderId: order.id,
-        providerReference: intent.id,
-        amountReceivedMinor: intent.amountReceived,
-        currency: intent.currency,
-        source: "sweep",
-      });
-      return "CONFIRMED";
+      return handleSucceededIntentDuringExpiry(deps, order, intent, now);
     }
 
     if (intent.status === "processing") {
@@ -54,43 +107,88 @@ export async function expireSingleOrder(
         now,
         order.createdAt,
       );
-      await deps.checkout.deferPendingOrderExpiry(order.id, deferredUntil);
-      deps.logger.info("checkout.order_expiry_deferred_processing", {
+      if (deferredUntil !== null) {
+        await deps.checkout.deferPendingOrderExpiry(
+          order.id,
+          deferredUntil,
+          now,
+        );
+        deps.logger.info("checkout.order_expiry_deferred_processing", {
+          orderNumber: order.orderNumber,
+          paymentIntentId: intent.id,
+          nextExpiresAt: deferredUntil.toISOString(),
+        });
+        return "DEFERRED_PROCESSING";
+      }
+      deps.logger.warn("checkout.order_processing_hold_cap_reached", {
         orderNumber: order.orderNumber,
         paymentIntentId: intent.id,
-        nextExpiresAt: deferredUntil.toISOString(),
       });
-      return "DEFERRED_PROCESSING";
-    }
+    } else if (intent.status !== "canceled") {
+      // Re-verify freshness before cancelling at Stripe so a hold renewed
+      // during retrievePaymentIntent is never cancelled out from under the customer.
+      const freshBeforeCancel = await deps.checkout.findOrderById(order.id);
+      const beforeCancelNow = deps.clock.now();
+      const freshLatestActive = freshBeforeCancel
+        ? [...freshBeforeCancel.payments]
+            .reverse()
+            .find((payment) => payment.status !== "CANCELLED")
+        : undefined;
+      if (
+        !freshBeforeCancel ||
+        freshBeforeCancel.orderStatus !== "PENDING_PAYMENT" ||
+        freshBeforeCancel.expiresAt === null ||
+        freshBeforeCancel.expiresAt.getTime() > beforeCancelNow.getTime() ||
+        freshLatestActive?.providerReference !== intent.id
+      ) {
+        return "SKIPPED";
+      }
 
-    if (intent.status !== "canceled") {
       const cancelledIntent = await deps.gateway.cancelPaymentIntent(intent.id);
       if (cancelledIntent.status === "succeeded") {
-        await confirmPayment(deps, {
-          orderId: order.id,
-          providerReference: cancelledIntent.id,
-          amountReceivedMinor: cancelledIntent.amountReceived,
-          currency: cancelledIntent.currency,
-          source: "sweep",
-        });
-        return "CONFIRMED";
+        return handleSucceededIntentDuringExpiry(
+          deps,
+          order,
+          cancelledIntent,
+          deps.clock.now(),
+        );
       }
       if (cancelledIntent.status === "processing") {
+        const processingNow = deps.clock.now();
         const deferredUntil = computeDeferredProcessingExpiry(
-          now,
+          processingNow,
           order.createdAt,
         );
-        await deps.checkout.deferPendingOrderExpiry(order.id, deferredUntil);
-        return "DEFERRED_PROCESSING";
+        if (deferredUntil !== null) {
+          await deps.checkout.deferPendingOrderExpiry(
+            order.id,
+            deferredUntil,
+            processingNow,
+          );
+          deps.logger.info("checkout.order_expiry_deferred_processing", {
+            orderNumber: order.orderNumber,
+            paymentIntentId: cancelledIntent.id,
+            nextExpiresAt: deferredUntil.toISOString(),
+          });
+          return "DEFERRED_PROCESSING";
+        }
+        deps.logger.warn("checkout.order_processing_hold_cap_reached", {
+          orderNumber: order.orderNumber,
+          paymentIntentId: cancelledIntent.id,
+        });
       }
     }
   }
 
+  const cancelNow = deps.clock.now();
   const cancelled = await deps.checkout.cancelPendingOrderAndReleaseStock({
     orderId: order.id,
     reason: "EXPIRED",
-    now,
+    now: cancelNow,
     skipLocked: true,
+    ...(latestActivePayment
+      ? { expectedProviderReference: latestActivePayment.providerReference }
+      : {}),
   });
 
   if (cancelled) {
@@ -117,6 +215,7 @@ export async function expireStaleOrdersBatch(
   expired: number;
   confirmed: number;
   deferred: number;
+  mismatched: number;
   failed: number;
 }> {
   const now = deps.clock.now();
@@ -125,6 +224,7 @@ export async function expireStaleOrdersBatch(
   let expired = 0;
   let confirmed = 0;
   let deferred = 0;
+  let mismatched = 0;
   let failed = 0;
 
   for (const orderId of orderIds) {
@@ -133,12 +233,16 @@ export async function expireStaleOrdersBatch(
       if (outcome === "EXPIRED") expired += 1;
       else if (outcome === "CONFIRMED") confirmed += 1;
       else if (outcome === "DEFERRED_PROCESSING") deferred += 1;
+      else if (outcome === "MISMATCH") mismatched += 1;
     } catch (error) {
       failed += 1;
       deps.logger.error("checkout.order_expiry_failed", {
         orderId,
         error: error instanceof Error ? error.message : String(error),
       });
+      await deps.checkout
+        .recordExpiryAttemptFailure(orderId, deps.clock.now())
+        .catch(() => undefined);
     }
   }
 
@@ -147,6 +251,7 @@ export async function expireStaleOrdersBatch(
     expired,
     confirmed,
     deferred,
+    mismatched,
     failed,
   };
 }

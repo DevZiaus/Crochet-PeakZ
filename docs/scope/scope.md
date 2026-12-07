@@ -199,9 +199,9 @@ Checkout wizard: address entry, shipping calculation (flat rate for now), order 
   - [x] Lifecycle edges: fingerprint reuse and Stripe first replace, decline handling, 60 second expiry sweep with starvation protection, late success recovery and full reconcile (AC-10, AC-11, AC-13, AC-14, AC-15)
   - [x] Completion, accessibility, and deployment: `/checkout/complete` copy, URL secret cleanup, cart refresh, rate limits, runtime web key check, proxy and deployment docs (AC-15, AC-16, AC-17, AC-18)
   - [x] Full test pass: PostgreSQL concurrency and webhook suites, fake payment form and test events route, component tests, and Playwright end to end run with axe checks (AC-1, AC-8, AC-9, AC-10, AC-11, AC-12, AC-13, AC-14, AC-18, AC-19)
-- [ ] Verify it: `/check verify checkout & Stripe payment`
-- [ ] Test it: `/test checkout & Stripe payment`
-- [ ] Review it (fresh model): `/check review checkout & Stripe payment`
+- [x] Verify it: `/check verify checkout & Stripe payment`
+- [x] Test it: `/test checkout & Stripe payment`
+- [x] Review it (fresh model): `/check review checkout & Stripe payment`
 - [ ] Document it: `/document checkout & Stripe payment`
 
 ### 10. Order confirmation & tracking

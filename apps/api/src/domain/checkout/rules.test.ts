@@ -4,6 +4,7 @@ import {
   calculateCheckoutDomainTotals,
   canCancelPendingOrder,
   canConfirmPendingOrder,
+  canTransitionRefundStatus,
   canonicalizeCheckoutFingerprint,
   classifyPaymentSuccess,
   computeCheckoutFingerprint,
@@ -12,6 +13,7 @@ import {
   computeSortedStockDeltas,
   formatOrderNumber,
   getDhakaDateParts,
+  mapGatewayRefundStatus,
   paymentMethodTypesForCurrency,
   resolveCancelReasonForStripeCanceled,
   selectShippingZone,
@@ -253,13 +255,17 @@ describe("checkout domain rules", () => {
     );
 
     const createdAt = new Date("2026-12-01T00:00:00Z");
-    expect(computeDeferredProcessingExpiry(now, createdAt).toISOString()).toBe(
+    expect(computeDeferredProcessingExpiry(now, createdAt)?.toISOString()).toBe(
       "2026-12-01T10:05:00.000Z",
     );
     const nearCap = new Date("2026-12-01T23:58:00Z");
     expect(
-      computeDeferredProcessingExpiry(nearCap, createdAt).toISOString(),
+      computeDeferredProcessingExpiry(nearCap, createdAt)?.toISOString(),
     ).toBe("2026-12-02T00:00:00.000Z");
+    const atCap = new Date("2026-12-02T00:00:00Z");
+    expect(computeDeferredProcessingExpiry(atCap, createdAt)).toBeNull();
+    const pastCap = new Date("2026-12-02T00:05:00Z");
+    expect(computeDeferredProcessingExpiry(pastCap, createdAt)).toBeNull();
 
     expect(
       resolveCancelReasonForStripeCanceled(
@@ -291,10 +297,40 @@ describe("checkout domain rules", () => {
     expect(classifyPaymentSuccess("CANCELLED", "UNPAID", "REPLACED")).toBe(
       "REFUND_REPLACED",
     );
+    expect(classifyPaymentSuccess("CANCELLED", "UNPAID", "EXPIRED", true)).toBe(
+      "RESUME_REFUND",
+    );
+    expect(
+      classifyPaymentSuccess("CANCELLED", "UNPAID", "PAYMENT_FAILED", true),
+    ).toBe("RESUME_REFUND");
+    expect(
+      classifyPaymentSuccess("CANCELLED", "UNPAID", "REPLACED", true),
+    ).toBe("RESUME_REFUND");
     expect(classifyPaymentSuccess("CANCELLED", "REFUNDED", "EXPIRED")).toBe(
       "NOOP",
     );
+    expect(
+      classifyPaymentSuccess("CANCELLED", "FAILED", "PAYMENT_MISMATCH"),
+    ).toBe("NOOP");
+    expect(
+      classifyPaymentSuccess("CANCELLED", "UNPAID", "PAYMENT_MISMATCH"),
+    ).toBe("NOOP");
     expect(classifyPaymentSuccess("CONFIRMED", "PAID", null)).toBe("NOOP");
+
+    expect(mapGatewayRefundStatus("succeeded")).toBe("SUCCEEDED");
+    expect(mapGatewayRefundStatus("pending")).toBe("PENDING");
+    expect(mapGatewayRefundStatus("requires_action")).toBe("PENDING");
+    expect(mapGatewayRefundStatus("failed")).toBe("FAILED");
+    expect(mapGatewayRefundStatus("canceled")).toBe("CANCELED");
+
+    expect(canTransitionRefundStatus(null, "PENDING")).toBe(true);
+    expect(canTransitionRefundStatus("PENDING", "SUCCEEDED")).toBe(true);
+    expect(canTransitionRefundStatus("PENDING", "FAILED")).toBe(true);
+    expect(canTransitionRefundStatus("SUCCEEDED", "PENDING")).toBe(false);
+    expect(canTransitionRefundStatus("FAILED", "PENDING")).toBe(false);
+    expect(canTransitionRefundStatus("FAILED", "SUCCEEDED")).toBe(false);
+    expect(canTransitionRefundStatus("SUCCEEDED", "FAILED")).toBe(true);
+    expect(canTransitionRefundStatus("SUCCEEDED", "CANCELED")).toBe(true);
 
     expect(
       shouldApplyPaymentFailureEvent(
@@ -308,6 +344,20 @@ describe("checkout domain rules", () => {
         new Date("2026-12-01T10:01:00Z"),
       ),
     ).toBe(true);
+    // Same second whole-second Stripe event vs millisecond retry timestamp
+    expect(
+      shouldApplyPaymentFailureEvent(
+        new Date("2026-12-01T10:01:00.000Z"),
+        new Date("2026-12-01T10:01:00.750Z"),
+      ),
+    ).toBe(true);
+    // Older second event stays ignored even when retry had milliseconds
+    expect(
+      shouldApplyPaymentFailureEvent(
+        new Date("2026-12-01T10:00:59.000Z"),
+        new Date("2026-12-01T10:01:00.750Z"),
+      ),
+    ).toBe(false);
 
     expect(
       sortVariantQuantities([

@@ -2,6 +2,7 @@ import type {
   CurrencyCode,
   OrderCancelReason,
   OrderStatus,
+  PaymentRefundStatus,
   PaymentStatus,
 } from "../types/index.js";
 import type { CartAdjustmentDto, CartLineDto } from "../cart/types.js";
@@ -108,6 +109,7 @@ export interface CheckoutOrderStatusDto {
   items: CheckoutOrderItemDto[];
   lastPaymentFailure: CheckoutOrderFailureDto | null;
   cancelReason: OrderCancelReason | null;
+  refundStatus: PaymentRefundStatus | null;
   createdAt: string;
 }
 

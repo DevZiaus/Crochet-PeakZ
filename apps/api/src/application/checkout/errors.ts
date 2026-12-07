@@ -126,15 +126,15 @@ export function paymentInProgressError(
   );
 }
 
-/** Factory for 409 `CHECKOUT_CHANGED` carrying the fresh server quote. */
+/** Factory for 409 `CHECKOUT_CHANGED`, carrying the fresh server quote when available. */
 export function checkoutChangedError(
-  quote: CheckoutQuoteDto,
+  quote?: CheckoutQuoteDto,
 ): CheckoutApplicationError {
   return new CheckoutApplicationError(
     409,
     "CHECKOUT_CHANGED",
     "Your order changed. Review the new total and press Pay again.",
-    { quote },
+    quote ? { quote } : undefined,
   );
 }
 

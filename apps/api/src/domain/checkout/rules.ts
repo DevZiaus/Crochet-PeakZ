@@ -7,7 +7,9 @@ import {
   type CheckoutCurrency,
   type CheckoutDomainTotals,
   type CheckoutFingerprintInput,
+  type CheckoutGatewayRefundStatus,
   type CheckoutOrderStatus,
+  type CheckoutPaymentRefundStatus,
   type CheckoutPaymentStatus,
   type CheckoutTotalsLineInput,
   type LatePaymentSuccessAction,
@@ -291,18 +293,23 @@ export function computeOrderExpiry(now: Date): Date {
 /**
  * Computes the deferred `expiresAt` timestamp when the expiry sweep observes a
  * Stripe PaymentIntent still in `processing`: pushes forward 5 minutes, capped
- * at `createdAt + 24 hours`.
+ * at `createdAt + 24 hours`. Returns `null` once `now` reaches or passes the
+ * 24 hour cap so the caller expires the local hold instead of reinserting a
+ * past timestamp into the sweep queue.
  *
  * @param now Current clock instant.
  * @param createdAt Order creation instant.
- * @returns Updated `expiresAt` timestamp.
+ * @returns Updated future `expiresAt` timestamp, or `null` when the 24 hour cap is reached.
  */
 export function computeDeferredProcessingExpiry(
   now: Date,
   createdAt: Date,
-): Date {
-  const deferredMs = now.getTime() + CHECKOUT_PROCESSING_DEFER_MS;
+): Date | null {
   const maxMs = createdAt.getTime() + CHECKOUT_MAX_PROCESSING_HOLD_MS;
+  if (now.getTime() >= maxMs) {
+    return null;
+  }
+  const deferredMs = now.getTime() + CHECKOUT_PROCESSING_DEFER_MS;
   return new Date(Math.min(deferredMs, maxMs));
 }
 
@@ -352,17 +359,21 @@ export function canCancelPendingOrder(
 
 /**
  * Classifies how `confirmPayment` should handle a `succeeded` PaymentIntent
- * based on the order's current status, payment status, and cancel reason.
+ * based on the order's current status, payment status, cancel reason, and
+ * whether a payment attempt has already been atomically claimed as `SUCCEEDED`
+ * for a pending late success refund.
  *
  * @param orderStatus Current order status.
  * @param paymentStatus Current payment status.
  * @param cancelReason Current cancellation reason (if cancelled).
+ * @param hasSucceededPayment True when an attempt on this order is already `SUCCEEDED`.
  * @returns Transition action to take.
  */
 export function classifyPaymentSuccess(
   orderStatus: CheckoutOrderStatus,
   paymentStatus: CheckoutPaymentStatus,
   cancelReason: CheckoutCancelReason | null,
+  hasSucceededPayment = false,
 ): LatePaymentSuccessAction {
   if (paymentStatus === "PAID" || paymentStatus === "REFUNDED") {
     return "NOOP";
@@ -371,6 +382,9 @@ export function classifyPaymentSuccess(
     return "CONFIRM_PENDING";
   }
   if (orderStatus === "CANCELLED" && paymentStatus === "UNPAID") {
+    if (hasSucceededPayment) {
+      return "RESUME_REFUND";
+    }
     if (cancelReason === "EXPIRED" || cancelReason === "PAYMENT_FAILED") {
       return "RE_RESERVE_AND_CONFIRM";
     }
@@ -382,8 +396,70 @@ export function classifyPaymentSuccess(
 }
 
 /**
+ * Maps a gateway refund status into the persisted `PaymentRefundStatus` enum.
+ * `pending` and `requires_action` both remain `PENDING` until Stripe confirms
+ * completion or failure.
+ *
+ * @param status Normalized gateway refund status.
+ * @returns Persisted refund status.
+ */
+export function mapGatewayRefundStatus(
+  status: CheckoutGatewayRefundStatus,
+): CheckoutPaymentRefundStatus {
+  if (status === "succeeded") {
+    return "SUCCEEDED";
+  }
+  if (status === "failed") {
+    return "FAILED";
+  }
+  if (status === "canceled") {
+    return "CANCELED";
+  }
+  return "PENDING";
+}
+
+/**
+ * Guards refund status transitions for a single refund record so stale
+ * `PENDING` deliveries never overwrite a terminal status, while an
+ * asynchronous `FAILED` or `CANCELED` notification can still supersede an
+ * earlier `PENDING` or `SUCCEEDED` state.
+ *
+ * @param current Current stored refund status for the same refund ID, or `null`.
+ * @param next Incoming refund status.
+ * @returns True when the incoming status should be applied.
+ */
+export function canTransitionRefundStatus(
+  current: CheckoutPaymentRefundStatus | null,
+  next: CheckoutPaymentRefundStatus,
+): boolean {
+  if (current === null) {
+    return true;
+  }
+  if (next === "PENDING") {
+    return current === "PENDING";
+  }
+  if (next === "SUCCEEDED") {
+    return current !== "FAILED" && current !== "CANCELED";
+  }
+  return true;
+}
+
+/**
+ * Truncates a timestamp down to whole second precision to match Stripe's
+ * integer Unix second `event.created` resolution.
+ *
+ * @param date Instant to normalize.
+ * @returns Whole second `Date` with milliseconds cleared.
+ */
+export function truncateToStripeSecond(date: Date): Date {
+  return new Date(Math.floor(date.getTime() / 1000) * 1000);
+}
+
+/**
  * Guards against stale `payment_intent.payment_failed` deliveries overwriting
- * a newer payment retry attempt.
+ * a newer payment retry attempt. Both timestamps are normalized to whole
+ * second precision (matching Stripe's `event.created` resolution); same second
+ * events are accepted so rapid declines right after a retry are never dropped.
  *
  * @param eventCreatedAt Timestamp from Stripe `event.created`.
  * @param lastStripeEventCreatedAt Timestamp stored on the `Payment` row.
@@ -396,7 +472,10 @@ export function shouldApplyPaymentFailureEvent(
   if (lastStripeEventCreatedAt === null) {
     return true;
   }
-  return eventCreatedAt.getTime() >= lastStripeEventCreatedAt.getTime();
+  return (
+    truncateToStripeSecond(eventCreatedAt).getTime() >=
+    truncateToStripeSecond(lastStripeEventCreatedAt).getTime()
+  );
 }
 
 /**

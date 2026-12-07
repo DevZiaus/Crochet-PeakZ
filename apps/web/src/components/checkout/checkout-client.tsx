@@ -217,6 +217,7 @@ export function CheckoutClient({
   const [handledMergeVersion, setHandledMergeVersion] = useState(
     initialEmptyCart ? 0 : cartMergeVersion,
   );
+  const [mergeRequoteFailed, setMergeRequoteFailed] = useState(false);
   const inFlightMergeVersionRef = useRef(
     initialEmptyCart ? 0 : cartMergeVersion,
   );
@@ -295,16 +296,26 @@ export function CheckoutClient({
         if (cancelled) {
           return;
         }
-        void performRequote(activeCurrency, form.countryCode, false).finally(
-          () => {
-            if (!cancelled) {
+        setMergeRequoteFailed(false);
+        void performRequote(activeCurrency, form.countryCode, false).then(
+          (nextQuote) => {
+            if (cancelled) {
+              return;
+            }
+            if (nextQuote !== null) {
               setHandledMergeVersion(targetVersion);
+              setMergeRequoteFailed(false);
+            } else {
+              setMergeRequoteFailed(true);
             }
           },
         );
       });
       return () => {
         cancelled = true;
+        if (inFlightMergeVersionRef.current === targetVersion) {
+          inFlightMergeVersionRef.current = handledMergeVersion;
+        }
       };
     }
     return;
@@ -313,10 +324,39 @@ export function CheckoutClient({
     cartMergeVersion,
     cartReady,
     form.countryCode,
+    handledMergeVersion,
     performRequote,
   ]);
 
-  // Redirect empty or unavailable carts to /cart ONLY after CartProvider finishes merging (AC-2).
+  const handleRetryRequote = useCallback(async (): Promise<void> => {
+    const targetVersion = cartMergeVersion;
+    const isMergeRetry = targetVersion > handledMergeVersion;
+    if (isMergeRetry) {
+      setMergeRequoteFailed(false);
+    }
+    const nextQuote = await performRequote(
+      activeCurrency,
+      form.countryCode,
+      !isMergeRetry,
+    );
+    if (isMergeRetry) {
+      if (nextQuote !== null) {
+        setHandledMergeVersion(targetVersion);
+        setMergeRequoteFailed(false);
+      } else {
+        setMergeRequoteFailed(true);
+      }
+    }
+  }, [
+    activeCurrency,
+    cartMergeVersion,
+    form.countryCode,
+    handledMergeVersion,
+    performRequote,
+  ]);
+
+  // Redirect empty or unavailable carts to /cart ONLY after CartProvider finishes merging
+  // and the post merge quote has succeeded (never from a stale pre merge quote, AC-2).
   const hasCartBlocker =
     quote.blockers.includes("CART_EMPTY") ||
     quote.blockers.includes("CART_HAS_UNAVAILABLE_ITEMS");
@@ -324,6 +364,7 @@ export function CheckoutClient({
   const shouldRedirectToCart =
     cartReady &&
     !needsMergeRequote &&
+    !mergeRequoteFailed &&
     !requoting &&
     driftAlert === null &&
     hasCartBlocker;
@@ -448,13 +489,10 @@ export function CheckoutClient({
         }
 
         if (error.code === "CHECKOUT_CHANGED") {
-          const freshQuote = error.getQuoteDetail();
-          if (freshQuote) {
-            setQuote(freshQuote);
-            mergeLoweredFromQuote(freshQuote);
+          const applyDriftQuote = (nextQuote: CheckoutQuoteDto): void => {
             const unavailable =
-              freshQuote.blockers.includes("CART_EMPTY") ||
-              freshQuote.blockers.includes("CART_HAS_UNAVAILABLE_ITEMS");
+              nextQuote.blockers.includes("CART_EMPTY") ||
+              nextQuote.blockers.includes("CART_HAS_UNAVAILABLE_ITEMS");
             setDriftAlert({ kind: unavailable ? "unavailable" : "changed" });
             setAnnouncement(
               unavailable
@@ -464,8 +502,33 @@ export function CheckoutClient({
             requestAnimationFrame(() => {
               driftAlertRef.current?.focus();
             });
+          };
+
+          const freshQuote = error.getQuoteDetail();
+          if (freshQuote) {
+            setQuote(freshQuote);
+            mergeLoweredFromQuote(freshQuote);
+            applyDriftQuote(freshQuote);
             return null;
           }
+
+          // Server could not attach a fresh quote transiently; hold the drift
+          // state across the requote so empty/unavailable carts show the drift
+          // alert rather than redirecting mid-flight.
+          setDriftAlert({ kind: "changed" });
+          const reloadedQuote = await performRequote(
+            activeCurrency,
+            form.countryCode,
+            false,
+          );
+          if (reloadedQuote) {
+            applyDriftQuote(reloadedQuote);
+            return null;
+          }
+
+          setDriftAlert(null);
+          setOrderError(error.message);
+          return null;
         }
 
         if (error.code === "EMAIL_UNVERIFIED") {
@@ -524,10 +587,78 @@ export function CheckoutClient({
   // Show skeleton while waiting for initial visitor cart merge or during redirect to /cart.
   if (
     (!cartReady && hasCartBlocker) ||
-    needsMergeRequote ||
+    (needsMergeRequote && !mergeRequoteFailed) ||
     shouldRedirectToCart
   ) {
     return <CheckoutSkeleton />;
+  }
+
+  // If the post merge requote failed while our quote is still the stale pre merge empty quote,
+  // keep a clear retryable checkout error instead of redirecting to /cart (AC-2).
+  if (mergeRequoteFailed && hasCartBlocker) {
+    return (
+      <Container className="py-10 sm:py-14">
+        <div className="mx-auto max-w-3xl space-y-6">
+          <Breadcrumbs
+            items={[{ label: "Cart", href: "/cart" }, { label: "Checkout" }]}
+          />
+          <PageHeader
+            title="Checkout"
+            description="Confirm your shipping details and complete payment securely."
+          >
+            <Button asChild variant="outline" className="min-h-[44px]">
+              <Link href="/cart">
+                <ArrowLeft className="size-4" aria-hidden="true" />
+                <span>Back to cart</span>
+              </Link>
+            </Button>
+          </PageHeader>
+          <div
+            role="alert"
+            className="rounded-xl border border-destructive bg-destructive/10 p-6 text-sm text-destructive"
+          >
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <AlertCircle
+                  className="mt-0.5 size-5 shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="space-y-1">
+                  <p className="font-semibold">
+                    Could not load your updated cart for checkout
+                  </p>
+                  <p>
+                    {requoteError ??
+                      "Could not refresh shipping and totals. Try again."}
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={requoting}
+                onClick={() => {
+                  void handleRetryRequote();
+                }}
+                className="min-h-[44px] shrink-0 bg-card text-foreground"
+              >
+                {requoting ? (
+                  <>
+                    <Loader2
+                      className="size-4 animate-spin"
+                      aria-hidden="true"
+                    />
+                    <span>Retrying...</span>
+                  </>
+                ) : (
+                  <span>Try again</span>
+                )}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </Container>
+    );
   }
 
   const shippingUnavailable = quote.shipping === null || quote.total === null;
@@ -538,6 +669,7 @@ export function CheckoutClient({
     paymentMode === "disabled" ||
     shippingUnavailable ||
     cartUnavailableAfterDrift ||
+    mergeRequoteFailed ||
     requoting;
 
   const payLabel =
@@ -549,7 +681,7 @@ export function CheckoutClient({
 
   return (
     <Container className="py-10 sm:py-14">
-      <div className="mx-auto max-w-3xl space-y-6">
+      <div className="mx-auto max-w-3xl space-y-6 lg:max-w-none">
         <Breadcrumbs
           items={[{ label: "Cart", href: "/cart" }, { label: "Checkout" }]}
         />
@@ -705,460 +837,487 @@ export function CheckoutClient({
           </div>
         ) : null}
 
-        {/* Section 1: Shipping address */}
-        <section
-          aria-labelledby="checkout-address-heading"
-          className="rounded-xl border border-border bg-card p-6 shadow-sm"
-        >
-          <div className="mb-5 flex items-baseline gap-3">
-            <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
-              01
-            </span>
-            <h2
-              id="checkout-address-heading"
-              className="font-heading text-xl font-semibold text-foreground"
+        {/* Mobile & tablet: stacked single column. Desktop (lg+): customer & cart info left, payment right. */}
+        <div className="space-y-6 lg:grid lg:grid-cols-12 lg:items-start lg:gap-8 lg:space-y-0">
+          <div className="min-w-0 space-y-6 lg:col-span-7">
+            {/* Section 1: Shipping address */}
+            <section
+              aria-labelledby="checkout-address-heading"
+              className="rounded-xl border border-border bg-card p-6 shadow-sm"
             >
-              Shipping address
-            </h2>
-          </div>
+              <div className="mb-5 flex items-baseline gap-3">
+                <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
+                  01
+                </span>
+                <h2
+                  id="checkout-address-heading"
+                  className="font-heading text-xl font-semibold text-foreground"
+                >
+                  Shipping address
+                </h2>
+              </div>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <FormField
-              label="Full name"
-              htmlFor={FIELD_META.fullName.id}
-              required
-              error={fieldErrors.fullName}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <FormField
+                  label="Full name"
+                  htmlFor={FIELD_META.fullName.id}
+                  required
+                  error={fieldErrors.fullName}
+                >
+                  <Input
+                    value={form.fullName}
+                    onChange={(e) => {
+                      handleFieldChange("fullName", e.target.value);
+                    }}
+                    onBlur={() => {
+                      handleFieldBlur("fullName");
+                    }}
+                    autoComplete="name"
+                    className="min-h-[44px]"
+                  />
+                </FormField>
+
+                <FormField
+                  label="Phone"
+                  htmlFor={FIELD_META.phone.id}
+                  required
+                  error={fieldErrors.phone}
+                >
+                  <Input
+                    type="tel"
+                    value={form.phone}
+                    onChange={(e) => {
+                      handleFieldChange("phone", e.target.value);
+                    }}
+                    onBlur={() => {
+                      handleFieldBlur("phone");
+                    }}
+                    autoComplete="tel"
+                    placeholder="+880 1XXX-XXXXXX"
+                    className="min-h-[44px]"
+                  />
+                </FormField>
+
+                <div className="md:col-span-2">
+                  <FormField
+                    label="Street address"
+                    htmlFor={FIELD_META.streetAddress.id}
+                    required
+                    error={fieldErrors.streetAddress}
+                  >
+                    <Input
+                      value={form.streetAddress}
+                      onChange={(e) => {
+                        handleFieldChange("streetAddress", e.target.value);
+                      }}
+                      onBlur={() => {
+                        handleFieldBlur("streetAddress");
+                      }}
+                      autoComplete="street-address"
+                      className="min-h-[44px]"
+                    />
+                  </FormField>
+                </div>
+
+                <FormField
+                  label="City"
+                  htmlFor={FIELD_META.city.id}
+                  required
+                  error={fieldErrors.city}
+                >
+                  <Input
+                    value={form.city}
+                    onChange={(e) => {
+                      handleFieldChange("city", e.target.value);
+                    }}
+                    onBlur={() => {
+                      handleFieldBlur("city");
+                    }}
+                    autoComplete="address-level2"
+                    className="min-h-[44px]"
+                  />
+                </FormField>
+
+                <FormField
+                  label="State or division"
+                  htmlFor={FIELD_META.stateDivision.id}
+                  error={fieldErrors.stateDivision}
+                >
+                  <Input
+                    value={form.stateDivision}
+                    onChange={(e) => {
+                      handleFieldChange("stateDivision", e.target.value);
+                    }}
+                    onBlur={() => {
+                      handleFieldBlur("stateDivision");
+                    }}
+                    autoComplete="address-level1"
+                    className="min-h-[44px]"
+                  />
+                </FormField>
+
+                <FormField
+                  label="Postal code"
+                  htmlFor={FIELD_META.postalCode.id}
+                  error={fieldErrors.postalCode}
+                >
+                  <Input
+                    value={form.postalCode}
+                    onChange={(e) => {
+                      handleFieldChange("postalCode", e.target.value);
+                    }}
+                    onBlur={() => {
+                      handleFieldBlur("postalCode");
+                    }}
+                    autoComplete="postal-code"
+                    className="min-h-[44px]"
+                  />
+                </FormField>
+
+                <FormField
+                  label="Country"
+                  htmlFor={FIELD_META.countryCode.id}
+                  required
+                  error={fieldErrors.countryCode}
+                >
+                  <select
+                    value={form.countryCode}
+                    onChange={(e) => {
+                      handleCountryChange(e.target.value);
+                    }}
+                    onBlur={() => {
+                      handleFieldBlur("countryCode");
+                    }}
+                    autoComplete="country"
+                    className="min-h-[44px] w-full rounded-md border border-input bg-card px-3 py-2 text-base text-foreground shadow-sm transition-colors duration-200 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive md:text-sm motion-reduce:transition-none"
+                  >
+                    {COUNTRIES.map((country) => (
+                      <option key={country.code} value={country.code}>
+                        {country.name}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              </div>
+            </section>
+
+            {/* Section 2: Shipping */}
+            <section
+              aria-labelledby="checkout-shipping-heading"
+              className="rounded-xl border border-border bg-card p-6 shadow-sm"
             >
-              <Input
-                value={form.fullName}
-                onChange={(e) => {
-                  handleFieldChange("fullName", e.target.value);
-                }}
-                onBlur={() => {
-                  handleFieldBlur("fullName");
-                }}
-                autoComplete="name"
-                className="min-h-[44px]"
-              />
-            </FormField>
+              <div className="mb-4 flex items-baseline justify-between gap-3">
+                <div className="flex items-baseline gap-3">
+                  <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
+                    02
+                  </span>
+                  <h2
+                    id="checkout-shipping-heading"
+                    className="font-heading text-xl font-semibold text-foreground"
+                  >
+                    Shipping
+                  </h2>
+                </div>
+                {requoting ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Loader2
+                      className="size-3.5 animate-spin"
+                      aria-hidden="true"
+                    />
+                    <span>Updating...</span>
+                  </span>
+                ) : null}
+              </div>
 
-            <FormField
-              label="Phone"
-              htmlFor={FIELD_META.phone.id}
-              required
-              error={fieldErrors.phone}
+              {requoteError ? (
+                <div
+                  role="alert"
+                  className="mb-3 flex flex-col gap-3 rounded-lg border border-destructive bg-destructive/10 p-3 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <span>{requoteError}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={requoting}
+                    onClick={() => {
+                      void handleRetryRequote();
+                    }}
+                    className="min-h-[44px] shrink-0 bg-card text-foreground"
+                  >
+                    Try again
+                  </Button>
+                </div>
+              ) : null}
+
+              {quote.shipping ? (
+                <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-surface p-4">
+                  <div className="flex items-center gap-3">
+                    <Truck
+                      className="size-5 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="font-medium text-foreground">
+                        {quote.shipping.zoneName}
+                      </p>
+                      <p className="text-xs text-muted-foreground sm:text-sm">
+                        Flat rate delivery
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-base font-semibold tabular-nums text-foreground">
+                    {formatPrice(quote.shipping.amount, quote.currency)}
+                  </span>
+                </div>
+              ) : (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2.5 rounded-lg border border-destructive bg-destructive/10 p-4 text-sm font-medium text-destructive"
+                >
+                  <AlertTriangle
+                    className="size-5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>We can&apos;t ship to this country yet</span>
+                </div>
+              )}
+            </section>
+
+            {/* Section 3: Order summary */}
+            <section
+              aria-labelledby="checkout-summary-heading"
+              className="rounded-xl border border-border bg-card p-6 shadow-sm"
             >
-              <Input
-                type="tel"
-                value={form.phone}
-                onChange={(e) => {
-                  handleFieldChange("phone", e.target.value);
-                }}
-                onBlur={() => {
-                  handleFieldBlur("phone");
-                }}
-                autoComplete="tel"
-                placeholder="+880 1XXX-XXXXXX"
-                className="min-h-[44px]"
-              />
-            </FormField>
+              <div className="mb-4 flex items-baseline gap-3">
+                <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
+                  03
+                </span>
+                <h2
+                  id="checkout-summary-heading"
+                  className="font-heading text-xl font-semibold text-foreground"
+                >
+                  Order summary
+                </h2>
+              </div>
 
-            <div className="md:col-span-2">
+              <ul className="divide-y divide-border">
+                {quote.lines.map((line) => {
+                  const loweredQty =
+                    line.status === "LOWERED"
+                      ? line.quantity
+                      : loweredNotices[line.variantId];
+                  return (
+                    <li
+                      key={line.variantId}
+                      className="flex items-start gap-4 py-4 first:pt-0"
+                    >
+                      <div className="relative size-16 shrink-0 overflow-hidden rounded-lg border border-border bg-secondary">
+                        <ProductImage
+                          src={line.imageUrl}
+                          alt={
+                            line.imageAlt ??
+                            line.title ??
+                            "Handmade crochet item"
+                          }
+                          sizes="64px"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="truncate font-medium text-foreground">
+                          {line.title ?? "Unavailable item"}
+                        </p>
+                        {line.variantLabel ? (
+                          <p className="text-xs text-muted-foreground sm:text-sm">
+                            {line.variantLabel}
+                          </p>
+                        ) : null}
+                        <p className="text-xs text-muted-foreground sm:text-sm">
+                          Qty {line.quantity}
+                        </p>
+                        {loweredQty !== undefined ? (
+                          <p className="text-xs font-medium text-highlight sm:text-sm">
+                            Only {loweredQty} left, quantity lowered
+                          </p>
+                        ) : null}
+                      </div>
+                      <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground sm:text-base">
+                        {formatPrice(line.lineTotal, quote.currency)}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+
+              <dl className="mt-4 space-y-2.5 border-t border-border pt-4 text-sm sm:text-base">
+                <div className="flex items-baseline justify-between gap-4">
+                  <dt className="text-muted-foreground">Subtotal</dt>
+                  <dd className="font-medium tabular-nums text-foreground">
+                    {formatPrice(quote.subtotal, quote.currency)}
+                  </dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-4">
+                  <dt className="text-muted-foreground">Shipping</dt>
+                  <dd className="font-medium tabular-nums text-foreground">
+                    {quote.shipping
+                      ? formatPrice(quote.shipping.amount, quote.currency)
+                      : "Unavailable"}
+                  </dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-4 border-t border-border pt-3 text-lg font-semibold">
+                  <dt className="font-heading text-foreground">Total</dt>
+                  <dd className="tabular-nums text-foreground">
+                    {quote.total !== null
+                      ? formatPrice(quote.total, quote.currency)
+                      : "—"}
+                  </dd>
+                </div>
+              </dl>
+            </section>
+
+            {/* Section 4: Order notes */}
+            <section
+              aria-labelledby="checkout-notes-heading"
+              className="rounded-xl border border-border bg-card p-6 shadow-sm"
+            >
+              <div className="mb-4 flex items-baseline gap-3">
+                <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
+                  04
+                </span>
+                <h2
+                  id="checkout-notes-heading"
+                  className="font-heading text-xl font-semibold text-foreground"
+                >
+                  Order notes
+                </h2>
+              </div>
+
               <FormField
-                label="Street address"
-                htmlFor={FIELD_META.streetAddress.id}
-                required
-                error={fieldErrors.streetAddress}
+                label="Order notes"
+                htmlFor={FIELD_META.notes.id}
+                description={`Optional gift message or delivery instructions (${String(form.notes.trim().length)} / ${String(ORDER_NOTES_MAX)} characters)`}
+                error={fieldErrors.notes}
               >
-                <Input
-                  value={form.streetAddress}
+                <Textarea
+                  rows={3}
+                  maxLength={ORDER_NOTES_MAX}
+                  value={form.notes}
                   onChange={(e) => {
-                    handleFieldChange("streetAddress", e.target.value);
+                    handleFieldChange("notes", e.target.value);
                   }}
                   onBlur={() => {
-                    handleFieldBlur("streetAddress");
+                    handleFieldBlur("notes");
                   }}
-                  autoComplete="street-address"
-                  className="min-h-[44px]"
+                  placeholder="Add any delivery notes or gift instructions"
+                  className="min-h-[88px]"
                 />
               </FormField>
-            </div>
-
-            <FormField
-              label="City"
-              htmlFor={FIELD_META.city.id}
-              required
-              error={fieldErrors.city}
-            >
-              <Input
-                value={form.city}
-                onChange={(e) => {
-                  handleFieldChange("city", e.target.value);
-                }}
-                onBlur={() => {
-                  handleFieldBlur("city");
-                }}
-                autoComplete="address-level2"
-                className="min-h-[44px]"
-              />
-            </FormField>
-
-            <FormField
-              label="State or division"
-              htmlFor={FIELD_META.stateDivision.id}
-              error={fieldErrors.stateDivision}
-            >
-              <Input
-                value={form.stateDivision}
-                onChange={(e) => {
-                  handleFieldChange("stateDivision", e.target.value);
-                }}
-                onBlur={() => {
-                  handleFieldBlur("stateDivision");
-                }}
-                autoComplete="address-level1"
-                className="min-h-[44px]"
-              />
-            </FormField>
-
-            <FormField
-              label="Postal code"
-              htmlFor={FIELD_META.postalCode.id}
-              error={fieldErrors.postalCode}
-            >
-              <Input
-                value={form.postalCode}
-                onChange={(e) => {
-                  handleFieldChange("postalCode", e.target.value);
-                }}
-                onBlur={() => {
-                  handleFieldBlur("postalCode");
-                }}
-                autoComplete="postal-code"
-                className="min-h-[44px]"
-              />
-            </FormField>
-
-            <FormField
-              label="Country"
-              htmlFor={FIELD_META.countryCode.id}
-              required
-              error={fieldErrors.countryCode}
-            >
-              <select
-                value={form.countryCode}
-                onChange={(e) => {
-                  handleCountryChange(e.target.value);
-                }}
-                onBlur={() => {
-                  handleFieldBlur("countryCode");
-                }}
-                autoComplete="country"
-                className="min-h-[44px] w-full rounded-md border border-input bg-card px-3 py-2 text-base text-foreground shadow-sm transition-colors duration-200 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive md:text-sm motion-reduce:transition-none"
-              >
-                {COUNTRIES.map((country) => (
-                  <option key={country.code} value={country.code}>
-                    {country.name}
-                  </option>
-                ))}
-              </select>
-            </FormField>
-          </div>
-        </section>
-
-        {/* Section 2: Shipping */}
-        <section
-          aria-labelledby="checkout-shipping-heading"
-          className="rounded-xl border border-border bg-card p-6 shadow-sm"
-        >
-          <div className="mb-4 flex items-baseline justify-between gap-3">
-            <div className="flex items-baseline gap-3">
-              <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
-                02
-              </span>
-              <h2
-                id="checkout-shipping-heading"
-                className="font-heading text-xl font-semibold text-foreground"
-              >
-                Shipping
-              </h2>
-            </div>
-            {requoting ? (
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                <span>Updating...</span>
-              </span>
-            ) : null}
+            </section>
           </div>
 
-          {requoteError ? (
-            <div
-              role="alert"
-              className="mb-3 rounded-lg border border-destructive bg-destructive/10 p-3 text-sm text-destructive"
+          <div className="min-w-0 lg:sticky lg:top-24 lg:col-span-5">
+            {/* Section 5: Payment */}
+            <section
+              aria-labelledby="checkout-payment-heading"
+              className="rounded-xl border border-border bg-card p-6 shadow-sm"
             >
-              {requoteError}
-            </div>
-          ) : null}
+              <div className="mb-4 flex items-baseline gap-3">
+                <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
+                  05
+                </span>
+                <h2
+                  id="checkout-payment-heading"
+                  className="font-heading text-xl font-semibold text-foreground"
+                >
+                  Payment
+                </h2>
+              </div>
 
-          {quote.shipping ? (
-            <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-surface p-4">
-              <div className="flex items-center gap-3">
-                <Truck
-                  className="size-5 shrink-0 text-primary"
+              <p className="mb-4 flex items-center gap-2 text-xs text-muted-foreground sm:text-sm">
+                <ShieldCheck
+                  className="size-4 shrink-0 text-primary"
                   aria-hidden="true"
                 />
-                <div>
-                  <p className="font-medium text-foreground">
-                    {quote.shipping.zoneName}
-                  </p>
-                  <p className="text-xs text-muted-foreground sm:text-sm">
-                    Flat rate delivery
-                  </p>
-                </div>
-              </div>
-              <span className="text-base font-semibold tabular-nums text-foreground">
-                {formatPrice(quote.shipping.amount, quote.currency)}
-              </span>
-            </div>
-          ) : (
-            <div
-              role="alert"
-              className="flex items-center gap-2.5 rounded-lg border border-destructive bg-destructive/10 p-4 text-sm font-medium text-destructive"
-            >
-              <AlertTriangle className="size-5 shrink-0" aria-hidden="true" />
-              <span>We can&apos;t ship to this country yet</span>
-            </div>
-          )}
-        </section>
+                <span>
+                  Encrypted checkout powered by Stripe. Card details never touch
+                  our servers.
+                </span>
+              </p>
 
-        {/* Section 3: Order summary */}
-        <section
-          aria-labelledby="checkout-summary-heading"
-          className="rounded-xl border border-border bg-card p-6 shadow-sm"
-        >
-          <div className="mb-4 flex items-baseline gap-3">
-            <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
-              03
-            </span>
-            <h2
-              id="checkout-summary-heading"
-              className="font-heading text-xl font-semibold text-foreground"
-            >
-              Order summary
-            </h2>
-          </div>
-
-          <ul className="divide-y divide-border">
-            {quote.lines.map((line) => {
-              const loweredQty =
-                line.status === "LOWERED"
-                  ? line.quantity
-                  : loweredNotices[line.variantId];
-              return (
-                <li
-                  key={line.variantId}
-                  className="flex items-start gap-4 py-4 first:pt-0"
+              {orderError ? (
+                <div
+                  role="alert"
+                  className="mb-4 flex items-start gap-2.5 rounded-lg border border-destructive bg-destructive/10 p-3.5 text-sm text-destructive"
                 >
-                  <div className="relative size-16 shrink-0 overflow-hidden rounded-lg border border-border bg-secondary">
-                    <ProductImage
-                      src={line.imageUrl}
-                      alt={
-                        line.imageAlt ?? line.title ?? "Handmade crochet item"
-                      }
-                      sizes="64px"
-                    />
+                  <AlertCircle
+                    className="mt-0.5 size-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{orderError}</span>
+                </div>
+              ) : null}
+
+              {paymentMode === "disabled" ? (
+                <div className="space-y-4">
+                  <div className="rounded-lg border border-border bg-muted p-4 text-sm text-muted-foreground">
+                    Payments are not set up
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="truncate font-medium text-foreground">
-                      {line.title ?? "Unavailable item"}
-                    </p>
-                    {line.variantLabel ? (
-                      <p className="text-xs text-muted-foreground sm:text-sm">
-                        {line.variantLabel}
-                      </p>
-                    ) : null}
-                    <p className="text-xs text-muted-foreground sm:text-sm">
-                      Qty {line.quantity}
-                    </p>
-                    {loweredQty !== undefined ? (
-                      <p className="text-xs font-medium text-highlight sm:text-sm">
-                        Only {loweredQty} left, quantity lowered
-                      </p>
-                    ) : null}
+                  <Button
+                    type="button"
+                    disabled
+                    className="min-h-[44px] w-full text-base font-medium"
+                  >
+                    <Lock className="size-4" aria-hidden="true" />
+                    <span>{payLabel}</span>
+                  </Button>
+                </div>
+              ) : shippingUnavailable || amountMinor <= 0 ? (
+                <Button
+                  type="button"
+                  disabled
+                  className="min-h-[44px] w-full text-base font-medium"
+                >
+                  <Lock className="size-4" aria-hidden="true" />
+                  <span>{payLabel}</span>
+                </Button>
+              ) : paymentMode === "fake" ? (
+                <FakePaymentForm
+                  currency={quote.currency}
+                  payLabel={payLabel}
+                  disabled={payDisabled}
+                  onBeforeSubmit={handleBeforeSubmit}
+                  onCreateOrder={handleCreateOrder}
+                  onConfirmedWithoutRedirect={handleConfirmedWithoutRedirect}
+                />
+              ) : stripePublishableKey ? (
+                <StripePaymentSection
+                  publishableKey={stripePublishableKey}
+                  amountMinor={amountMinor}
+                  currency={quote.currency}
+                  payLabel={payLabel}
+                  disabled={payDisabled}
+                  onBeforeSubmit={handleBeforeSubmit}
+                  onCreateOrder={handleCreateOrder}
+                  onConfirmedWithoutRedirect={handleConfirmedWithoutRedirect}
+                />
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-lg border border-border bg-muted p-4 text-sm text-muted-foreground">
+                    Payments are not set up
                   </div>
-                  <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground sm:text-base">
-                    {formatPrice(line.lineTotal, quote.currency)}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-
-          <dl className="mt-4 space-y-2.5 border-t border-border pt-4 text-sm sm:text-base">
-            <div className="flex items-baseline justify-between gap-4">
-              <dt className="text-muted-foreground">Subtotal</dt>
-              <dd className="font-medium tabular-nums text-foreground">
-                {formatPrice(quote.subtotal, quote.currency)}
-              </dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-4">
-              <dt className="text-muted-foreground">Shipping</dt>
-              <dd className="font-medium tabular-nums text-foreground">
-                {quote.shipping
-                  ? formatPrice(quote.shipping.amount, quote.currency)
-                  : "Unavailable"}
-              </dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-4 border-t border-border pt-3 text-lg font-semibold">
-              <dt className="font-heading text-foreground">Total</dt>
-              <dd className="tabular-nums text-foreground">
-                {quote.total !== null
-                  ? formatPrice(quote.total, quote.currency)
-                  : "—"}
-              </dd>
-            </div>
-          </dl>
-        </section>
-
-        {/* Section 4: Order notes */}
-        <section
-          aria-labelledby="checkout-notes-heading"
-          className="rounded-xl border border-border bg-card p-6 shadow-sm"
-        >
-          <div className="mb-4 flex items-baseline gap-3">
-            <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
-              04
-            </span>
-            <h2
-              id="checkout-notes-heading"
-              className="font-heading text-xl font-semibold text-foreground"
-            >
-              Order notes
-            </h2>
+                  <Button
+                    type="button"
+                    disabled
+                    className="min-h-[44px] w-full text-base font-medium"
+                  >
+                    <Lock className="size-4" aria-hidden="true" />
+                    <span>{payLabel}</span>
+                  </Button>
+                </div>
+              )}
+            </section>
           </div>
-
-          <FormField
-            label="Order notes"
-            htmlFor={FIELD_META.notes.id}
-            description={`Optional gift message or delivery instructions (${String(form.notes.trim().length)} / ${String(ORDER_NOTES_MAX)} characters)`}
-            error={fieldErrors.notes}
-          >
-            <Textarea
-              rows={3}
-              maxLength={ORDER_NOTES_MAX}
-              value={form.notes}
-              onChange={(e) => {
-                handleFieldChange("notes", e.target.value);
-              }}
-              onBlur={() => {
-                handleFieldBlur("notes");
-              }}
-              placeholder="Add any delivery notes or gift instructions"
-              className="min-h-[88px]"
-            />
-          </FormField>
-        </section>
-
-        {/* Section 5: Payment */}
-        <section
-          aria-labelledby="checkout-payment-heading"
-          className="rounded-xl border border-border bg-card p-6 shadow-sm"
-        >
-          <div className="mb-4 flex items-baseline gap-3">
-            <span className="text-xs font-semibold tracking-wider text-highlight uppercase">
-              05
-            </span>
-            <h2
-              id="checkout-payment-heading"
-              className="font-heading text-xl font-semibold text-foreground"
-            >
-              Payment
-            </h2>
-          </div>
-
-          <p className="mb-4 flex items-center gap-2 text-xs text-muted-foreground sm:text-sm">
-            <ShieldCheck
-              className="size-4 shrink-0 text-primary"
-              aria-hidden="true"
-            />
-            <span>
-              Encrypted checkout powered by Stripe. Card details never touch our
-              servers.
-            </span>
-          </p>
-
-          {orderError ? (
-            <div
-              role="alert"
-              className="mb-4 flex items-start gap-2.5 rounded-lg border border-destructive bg-destructive/10 p-3.5 text-sm text-destructive"
-            >
-              <AlertCircle
-                className="mt-0.5 size-4 shrink-0"
-                aria-hidden="true"
-              />
-              <span>{orderError}</span>
-            </div>
-          ) : null}
-
-          {paymentMode === "disabled" ? (
-            <div className="space-y-4">
-              <div className="rounded-lg border border-border bg-muted p-4 text-sm text-muted-foreground">
-                Payments are not set up
-              </div>
-              <Button
-                type="button"
-                disabled
-                className="min-h-[44px] w-full text-base font-medium"
-              >
-                <Lock className="size-4" aria-hidden="true" />
-                <span>{payLabel}</span>
-              </Button>
-            </div>
-          ) : shippingUnavailable || amountMinor <= 0 ? (
-            <Button
-              type="button"
-              disabled
-              className="min-h-[44px] w-full text-base font-medium"
-            >
-              <Lock className="size-4" aria-hidden="true" />
-              <span>{payLabel}</span>
-            </Button>
-          ) : paymentMode === "fake" ? (
-            <FakePaymentForm
-              currency={quote.currency}
-              payLabel={payLabel}
-              disabled={payDisabled}
-              onBeforeSubmit={handleBeforeSubmit}
-              onCreateOrder={handleCreateOrder}
-              onConfirmedWithoutRedirect={handleConfirmedWithoutRedirect}
-            />
-          ) : stripePublishableKey ? (
-            <StripePaymentSection
-              publishableKey={stripePublishableKey}
-              amountMinor={amountMinor}
-              currency={quote.currency}
-              payLabel={payLabel}
-              disabled={payDisabled}
-              onBeforeSubmit={handleBeforeSubmit}
-              onCreateOrder={handleCreateOrder}
-              onConfirmedWithoutRedirect={handleConfirmedWithoutRedirect}
-            />
-          ) : (
-            <div className="space-y-4">
-              <div className="rounded-lg border border-border bg-muted p-4 text-sm text-muted-foreground">
-                Payments are not set up
-              </div>
-              <Button
-                type="button"
-                disabled
-                className="min-h-[44px] w-full text-base font-medium"
-              >
-                <Lock className="size-4" aria-hidden="true" />
-                <span>{payLabel}</span>
-              </Button>
-            </div>
-          )}
-        </section>
+        </div>
       </div>
     </Container>
   );

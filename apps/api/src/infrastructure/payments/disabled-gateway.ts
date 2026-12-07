@@ -6,6 +6,7 @@ import type {
   CreatePaymentIntentInput,
   PaymentGateway,
   PaymentIntentSnapshot,
+  RefundSnapshot,
   VerifiedWebhookEvent,
 } from "../../application/checkout/ports.js";
 
@@ -37,7 +38,11 @@ export class DisabledPaymentGateway implements PaymentGateway {
   refundPaymentIntent(
     _providerReference: string,
     _idempotencyKey: string,
-  ): Promise<{ refundId: string }> {
+  ): Promise<RefundSnapshot> {
+    return Promise.reject(new PaymentProviderError("Payments are not set up."));
+  }
+
+  retrieveRefund(_refundId: string): Promise<RefundSnapshot> {
     return Promise.reject(new PaymentProviderError("Payments are not set up."));
   }
 
