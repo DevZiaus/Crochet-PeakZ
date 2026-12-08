@@ -27,6 +27,7 @@ import {
 import { lazilyExpireUserPendingOrder } from "./expire-orders.js";
 import type { CheckoutUseCaseDependencies } from "./get-checkout.js";
 import type {
+  LoweredCartItemUpdate,
   OrderRecord,
   PaymentIntentSnapshot,
   RecordPaymentAttemptIfPendingResult,
@@ -516,7 +517,7 @@ export async function createCheckoutOrder(
   }
 
   // 2. Precondition: authenticated & verified email
-  const { user } = await deps.checkout.getCustomerContext(userId);
+  const user = await deps.checkout.findCustomerProfile(userId);
   if (!user) {
     throw new CheckoutApplicationError(
       401,
@@ -581,6 +582,7 @@ export async function createCheckoutOrder(
         if (preBuilt.loweredToPersist.length > 0 && preRead.cartId) {
           await deps.checkout.lowerCartItemQuantitiesSilently(
             preRead.cartId,
+            preRead.cartUpdatedAt,
             preBuilt.loweredToPersist,
           );
           throw checkoutChangedError(preBuilt.quote);
@@ -616,6 +618,7 @@ export async function createCheckoutOrder(
       if (preBuilt.loweredToPersist.length > 0 && preRead.cartId) {
         await deps.checkout.lowerCartItemQuantitiesSilently(
           preRead.cartId,
+          preRead.cartUpdatedAt,
           preBuilt.loweredToPersist,
         );
       }
@@ -628,8 +631,9 @@ export async function createCheckoutOrder(
       | {
           kind: "CHANGED";
           quote: ReturnType<typeof buildCheckoutQuote>["quote"];
-          lowered: { variantId: string; quantity: number }[];
+          lowered: LoweredCartItemUpdate[];
           cartId: string | null;
+          cartUpdatedAt: Date | null;
         }
       | {
           kind: "REUSE";
@@ -676,6 +680,7 @@ export async function createCheckoutOrder(
                 quote: lockedBuilt.quote,
                 lowered: lockedBuilt.loweredToPersist,
                 cartId: tx.context.cartId,
+                cartUpdatedAt: tx.context.cartUpdatedAt,
               };
             }
             throw cartNotReadyError();
@@ -711,6 +716,7 @@ export async function createCheckoutOrder(
               quote: lockedBuilt.quote,
               lowered: lockedBuilt.loweredToPersist,
               cartId: tx.context.cartId,
+              cartUpdatedAt: tx.context.cartUpdatedAt,
             };
           }
 
@@ -775,6 +781,7 @@ export async function createCheckoutOrder(
               quote: lockedBuilt.quote,
               lowered: [],
               cartId: tx.context.cartId,
+              cartUpdatedAt: tx.context.cartUpdatedAt,
             };
           }
 
@@ -811,6 +818,7 @@ export async function createCheckoutOrder(
           if (freshBuilt.loweredToPersist.length > 0 && freshRead.cartId) {
             await deps.checkout.lowerCartItemQuantitiesSilently(
               freshRead.cartId,
+              freshRead.cartUpdatedAt,
               freshBuilt.loweredToPersist,
             );
           }
@@ -847,6 +855,7 @@ export async function createCheckoutOrder(
       if (outcome.lowered.length > 0 && outcome.cartId) {
         await deps.checkout.lowerCartItemQuantitiesSilently(
           outcome.cartId,
+          outcome.cartUpdatedAt,
           outcome.lowered,
         );
       }

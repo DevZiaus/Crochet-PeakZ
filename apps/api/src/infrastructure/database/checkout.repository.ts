@@ -5,7 +5,7 @@ import {
   type OrderCancelReason,
   type PaymentRefundStatus,
 } from "@crochet-peakz/shared";
-import type { Prisma, PrismaClient } from "../../generated/prisma/client.js";
+import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
 import type {
   CartCatalogLookup,
   CartLineInput,
@@ -30,12 +30,16 @@ import type {
   CommitOrderTxResult,
   ConfirmPaymentTxResult,
   LockedCustomerCartTx,
+  LoweredCartItemUpdate,
   OrderRecord,
   PaymentRecord,
   RecordPaymentAttemptIfPendingResult,
   ReusePendingOrderResult,
   WebhookEventClaimResult,
 } from "../../application/checkout/ports.js";
+
+/** Maximum recent non `REPLACED` orders with a non null address scanned for prefill. */
+export const CHECKOUT_PREFILL_ORDER_SCAN_LIMIT = 20;
 
 /** Internal error when a customer session references a deleted user row. */
 class InvalidCheckoutSessionError extends Error {
@@ -327,11 +331,10 @@ async function deletePurchasedCartItemsUnlocked(
 export class PrismaCheckoutRepository implements CheckoutRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async getCustomerContext(userId: string): Promise<{
-    user: CheckoutUserSnapshot | null;
-    latestShippingAddress: unknown;
-  }> {
-    const user = await this.prisma.user.findUnique({
+  async findCustomerProfile(
+    userId: string,
+  ): Promise<CheckoutUserSnapshot | null> {
+    return this.prisma.user.findUnique({
       where: { id: userId },
       select: {
         id: true,
@@ -341,42 +344,37 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         emailVerified: true,
       },
     });
+  }
 
+  async getCustomerContext(userId: string): Promise<{
+    user: CheckoutUserSnapshot | null;
+    latestShippingAddress: unknown;
+  }> {
+    const user = await this.findCustomerProfile(userId);
     if (!user) {
       return { user: null, latestShippingAddress: null };
     }
 
-    const batchSize = 20;
-    let cursorId: string | null = null;
+    const recentOrders = await this.prisma.order.findMany({
+      where: {
+        userId,
+        OR: [{ cancelReason: null }, { cancelReason: { not: "REPLACED" } }],
+        shippingAddress: { not: Prisma.AnyNull },
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: CHECKOUT_PREFILL_ORDER_SCAN_LIMIT,
+      select: { id: true, shippingAddress: true },
+    });
+
     let latestShippingAddress: unknown = null;
-
-    while (latestShippingAddress === null) {
-      const batch: Array<{ id: string; shippingAddress: Prisma.JsonValue }> =
-        await this.prisma.order.findMany({
-          where: {
-            userId,
-            OR: [{ cancelReason: null }, { cancelReason: { not: "REPLACED" } }],
-          },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          take: batchSize,
-          ...(cursorId !== null ? { cursor: { id: cursorId }, skip: 1 } : {}),
-          select: { id: true, shippingAddress: true },
-        });
-
-      for (const order of batch) {
-        if (
-          order.shippingAddress !== null &&
-          orderAddressSchema.safeParse(order.shippingAddress).success
-        ) {
-          latestShippingAddress = order.shippingAddress;
-          break;
-        }
-      }
-
-      if (batch.length < batchSize) {
+    for (const order of recentOrders) {
+      if (
+        order.shippingAddress !== null &&
+        orderAddressSchema.safeParse(order.shippingAddress).success
+      ) {
+        latestShippingAddress = order.shippingAddress;
         break;
       }
-      cursorId = batch.at(-1)?.id ?? null;
     }
 
     return {
@@ -430,22 +428,44 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
   }
 
   /**
-   * Silently updates passively lowered cart item quantities outside a checkout
-   * order write without bumping `carts.updated_at`.
+   * Conditionally lowers cart item quantities discovered during a checkout read
+   * without bumping `carts.updated_at`. Acquires `carts FOR UPDATE` (matching
+   * the `carts` -> `orders` -> `product_variants` lock order) and skips any
+   * stale write when `carts.updated_at` or the line's original quantity changed.
    */
   async lowerCartItemQuantitiesSilently(
     cartId: string,
-    updates: readonly { variantId: string; quantity: number }[],
+    expectedCartUpdatedAt: Date | null,
+    updates: readonly LoweredCartItemUpdate[],
   ): Promise<void> {
     if (updates.length === 0) {
       return;
     }
     await this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<Array<{ updatedAt: Date }>>`
+        SELECT "updated_at" AS "updatedAt"
+        FROM "carts"
+        WHERE "id" = ${cartId}
+        FOR UPDATE
+      `;
+      const locked = lockedRows[0];
+      if (!locked) {
+        return;
+      }
+      if (
+        expectedCartUpdatedAt !== null &&
+        locked.updatedAt.getTime() !== expectedCartUpdatedAt.getTime()
+      ) {
+        return;
+      }
       for (const update of updates) {
         await tx.$executeRaw`
           UPDATE "cart_items"
           SET "quantity" = ${update.quantity}
-          WHERE "cart_id" = ${cartId} AND "variant_id" = ${update.variantId}
+          WHERE "cart_id" = ${cartId}
+            AND "variant_id" = ${update.variantId}
+            AND "quantity" = ${update.previousQuantity}
+            AND "quantity" > ${update.quantity}
         `;
       }
     });

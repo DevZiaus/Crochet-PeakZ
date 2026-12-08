@@ -3,7 +3,15 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import dotenv from "dotenv";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type {
   CheckoutOrderCreateResponseDto,
   CheckoutOrderStatusDto,
@@ -20,8 +28,10 @@ import {
   expireSingleOrder,
   expireStaleOrdersBatch,
 } from "../../application/checkout/expire-orders.js";
+import { getCheckout } from "../../application/checkout/get-checkout.js";
 import type { CheckoutLogger } from "../../application/checkout/ports.js";
 import { JwtTokenService } from "../../infrastructure/auth/jwt-token-service.js";
+import { PrismaCartRepository } from "../../infrastructure/database/cart.repository.js";
 import { PrismaCheckoutRepository } from "../../infrastructure/database/checkout.repository.js";
 import {
   createDatabase,
@@ -3133,7 +3143,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
     expect(afterStale.payments[0]?.failureCode).toBeNull();
   });
 
-  it("falls back past malformed newest shippingAddress snapshots and more than ten orders to the latest valid prefill (AC-4)", async () => {
+  it("falls back past null addresses and malformed newest shippingAddress snapshots within the bounded window to the latest valid prefill (AC-4)", async () => {
     const buyer = await createTestUser();
     const prod = await createTestProduct({
       title: "Prefill Fallback Bear",
@@ -3172,8 +3182,8 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       },
     });
 
-    // 22 newer non-REPLACED orders with malformed shippingAddress snapshots (exceeding both 10-row and 20-row batch cutoffs)
-    for (let i = 1; i <= 22; i += 1) {
+    // 15 malformed non-null orders (within the 20-order window) + 22 null-address orders (filtered out in SQL)
+    for (let i = 1; i <= 15; i += 1) {
       await database.client.order.create({
         data: {
           orderNumber: `CP-2611${String((i % 28) + 1).padStart(2, "0")}-${String(Math.floor(Math.random() * 900000) + 100000)}`,
@@ -3193,17 +3203,205 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
         },
       });
     }
+    for (let i = 16; i <= 37; i += 1) {
+      await database.client.order.create({
+        data: {
+          orderNumber: `CP-2611${String((i % 28) + 1).padStart(2, "0")}-${String(Math.floor(Math.random() * 900000) + 100000)}`,
+          userId: buyer.user.id,
+          currency: "BDT",
+          subtotalAmount: 1500,
+          shippingAmount: 170,
+          discountAmount: 0,
+          totalAmount: 1670,
+          orderStatus: "CONFIRMED",
+          paymentStatus: "PAID",
+          paymentGateway: "STRIPE",
+          digitalOnly: true,
+          createdAt: new Date(baseTime + i * 60_000),
+        },
+      });
+    }
 
-    const res = await fetch(`${baseUrl}/api/checkout`, {
-      headers: authHeaders(buyer.accessToken),
+    const findManySpy = vi.spyOn(database.client.order, "findMany");
+    try {
+      const res = await fetch(`${baseUrl}/api/checkout`, {
+        headers: authHeaders(buyer.accessToken),
+      });
+      expect(res.status).toBe(200);
+      const payload = ((await res.json()) as { data: CheckoutPayloadDto }).data;
+
+      expect(findManySpy).toHaveBeenCalledTimes(1);
+      expect(payload.context.prefillAddress.streetAddress).toBe(
+        "77 Valid Older Prefill Ave",
+      );
+      expect(payload.context.prefillAddress.countryCode).toBe("CA");
+      expect(payload.quote.countryCode).toBe("CA");
+    } finally {
+      findManySpy.mockRestore();
+    }
+  });
+
+  it("does not overwrite a newer concurrent cart quantity when a stale checkout quote attempts silent lowering", async () => {
+    const buyer = await createTestUser();
+    const prod = await createTestProduct({
+      title: "Concurrent Cart Lowering Shawl",
+      stockQuantity: 3,
     });
-    expect(res.status).toBe(200);
-    const payload = ((await res.json()) as { data: CheckoutPayloadDto }).data;
+    await seedCartItems(buyer.user.id, [
+      { productId: prod.id, variantId: prod.variantId, quantity: 5 },
+    ]);
 
-    expect(payload.context.prefillAddress.streetAddress).toBe(
-      "77 Valid Older Prefill Ave",
+    const cartRepo = new PrismaCartRepository(database.client);
+    const concurrentEditTime = new Date(currentNow.getTime() + 1_000);
+
+    // Case 1: Concurrent tab edit (`quantity: 5 -> 1`, bumping carts.updated_at)
+    // commits between `loadReadContext` (saw 5 against stock 3) and `lowerCartItemQuantitiesSilently`.
+    let concurrentEditRan = false;
+    const racingRepo = Object.create(checkoutRepo) as PrismaCheckoutRepository;
+    racingRepo.loadReadContext = async (userId: string, now: Date) => {
+      const snapshot = await checkoutRepo.loadReadContext(userId, now);
+      if (!concurrentEditRan) {
+        concurrentEditRan = true;
+        await cartRepo.withLockedCart(
+          userId,
+          concurrentEditTime,
+          async (tx) => {
+            await tx.updateItemQuantity({
+              variantId: prod.variantId,
+              quantity: 1,
+              now: concurrentEditTime,
+            });
+          },
+        );
+      }
+      return snapshot;
+    };
+
+    const payload = await getCheckout(
+      {
+        checkout: racingRepo,
+        gateway: fakeGateway,
+        imageUrls: identityImageUrls,
+        clock: { now: () => currentNow },
+        logger: silentLogger,
+      },
+      buyer.user.id,
+      {},
     );
-    expect(payload.context.prefillAddress.countryCode).toBe("CA");
-    expect(payload.quote.countryCode).toBe("CA");
+
+    expect(concurrentEditRan).toBe(true);
+    expect(payload.quote.lines[0]?.quantity).toBe(3);
+
+    const persistedItem = await database.client.cartItem.findFirst({
+      where: {
+        cart: { userId: buyer.user.id },
+        variantId: prod.variantId,
+      },
+    });
+    expect(persistedItem?.quantity).toBe(1);
+
+    // Case 2: Same-millisecond edit (`5 -> 2`, same carts.updated_at) is also preserved
+    // by the conditional `quantity = previousQuantity` SQL guard.
+    await seedCartItems(buyer.user.id, [
+      { productId: prod.id, variantId: prod.variantId, quantity: 5 },
+    ]);
+    const cartRow = requireDefined(
+      await database.client.cart.findUnique({
+        where: { userId: buyer.user.id },
+      }),
+      "buyer cart",
+    );
+    await database.client.cartItem.updateMany({
+      where: { cartId: cartRow.id, variantId: prod.variantId },
+      data: { quantity: 2 },
+    });
+    await checkoutRepo.lowerCartItemQuantitiesSilently(
+      cartRow.id,
+      cartRow.updatedAt,
+      [{ variantId: prod.variantId, previousQuantity: 5, quantity: 3 }],
+    );
+    const afterSameMsEdit = await database.client.cartItem.findFirst({
+      where: { cartId: cartRow.id, variantId: prod.variantId },
+    });
+    expect(afterSameMsEdit?.quantity).toBe(2);
+
+    // Case 3: Non-racing lowering (`5 -> 3`) still persists without bumping carts.updated_at.
+    await seedCartItems(buyer.user.id, [
+      { productId: prod.id, variantId: prod.variantId, quantity: 5 },
+    ]);
+    const cartBeforePassiveLower = requireDefined(
+      await database.client.cart.findUnique({
+        where: { userId: buyer.user.id },
+      }),
+      "cart before passive lower",
+    );
+    await checkoutRepo.lowerCartItemQuantitiesSilently(
+      cartBeforePassiveLower.id,
+      cartBeforePassiveLower.updatedAt,
+      [{ variantId: prod.variantId, previousQuantity: 5, quantity: 3 }],
+    );
+    const afterPassiveLower = requireDefined(
+      await database.client.cart.findUnique({
+        where: { userId: buyer.user.id },
+        include: { items: true },
+      }),
+      "cart after passive lower",
+    );
+    expect(afterPassiveLower.items[0]?.quantity).toBe(3);
+    expect(afterPassiveLower.updatedAt.getTime()).toBe(
+      cartBeforePassiveLower.updatedAt.getTime(),
+    );
+  });
+
+  it("bounds prefill order history lookup to a single query when many historical orders lack a valid address (AC-4)", async () => {
+    const buyer = await createTestUser();
+    const prod = await createTestProduct({
+      title: "Bounded Prefill Scarf",
+      stockQuantity: 3,
+    });
+    await seedCartItems(buyer.user.id, [
+      { productId: prod.id, variantId: prod.variantId, quantity: 1 },
+    ]);
+
+    const baseTime = new Date("2026-10-01T10:00:00.000Z").getTime();
+    for (let i = 1; i <= 25; i += 1) {
+      await database.client.order.create({
+        data: {
+          orderNumber: `CP-2610${String((i % 28) + 1).padStart(2, "0")}-${String(Math.floor(Math.random() * 900000) + 100000)}`,
+          userId: buyer.user.id,
+          currency: "BDT",
+          subtotalAmount: 1500,
+          shippingAmount: 170,
+          discountAmount: 0,
+          totalAmount: 1670,
+          orderStatus: "CANCELLED",
+          paymentStatus: "UNPAID",
+          paymentGateway: "STRIPE",
+          cancelReason: "EXPIRED",
+          shippingAddress: { legacyBrokenOrder: i },
+          billingAddress: { legacyBrokenOrder: i },
+          createdAt: new Date(baseTime + i * 60_000),
+        },
+      });
+    }
+
+    const findManySpy = vi.spyOn(database.client.order, "findMany");
+    try {
+      const res = await fetch(`${baseUrl}/api/checkout`, {
+        headers: authHeaders(buyer.accessToken),
+      });
+      expect(res.status).toBe(200);
+      const payload = ((await res.json()) as { data: CheckoutPayloadDto }).data;
+
+      // Single bounded query — never paginates unboundedly through all historical orders
+      expect(findManySpy).toHaveBeenCalledTimes(1);
+      expect(payload.context.prefillAddress).toEqual({
+        fullName: buyer.user.name,
+        phone: "+8801711111111",
+      });
+      expect(payload.quote.countryCode).toBe("BD");
+    } finally {
+      findManySpy.mockRestore();
+    }
   });
 });

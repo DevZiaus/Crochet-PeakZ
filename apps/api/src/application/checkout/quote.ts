@@ -27,7 +27,11 @@ import {
   type ShippingZoneSnapshot,
 } from "../../domain/checkout/index.js";
 import { toCartLineDto } from "../cart/mappers.js";
-import type { CheckoutUserSnapshot, OrderRecord } from "./ports.js";
+import type {
+  CheckoutUserSnapshot,
+  LoweredCartItemUpdate,
+  OrderRecord,
+} from "./ports.js";
 
 /** Result of evaluating the server checkout quote against live stock and zones. */
 export interface BuiltCheckoutQuote {
@@ -36,7 +40,7 @@ export interface BuiltCheckoutQuote {
   subtotalMinor: number;
   shippingMinor: number | null;
   totalMinor: number | null;
-  loweredToPersist: { variantId: string; quantity: number }[];
+  loweredToPersist: LoweredCartItemUpdate[];
   hasUnavailableItems: boolean;
 }
 
@@ -115,18 +119,19 @@ export function buildCheckoutQuote(input: {
   );
 
   const ordered = sortLinesNewestFirst(effectiveCartLines);
-  const resolved = ordered.map((line) => resolveLine(line, creditedCatalog));
 
-  const loweredToPersist: { variantId: string; quantity: number }[] = [];
+  const loweredToPersist: LoweredCartItemUpdate[] = [];
   const adjustments: CartAdjustmentDto[] = [];
   const lines: CheckoutLineDto[] = [];
   let hasUnavailableItems = false;
 
-  for (const item of resolved) {
+  for (const line of ordered) {
+    const item = resolveLine(line, creditedCatalog);
     const cartDto = toCartLineDto(item, input.imageUrls);
     if (item.status === "LOWERED") {
       loweredToPersist.push({
         variantId: item.variantId,
+        previousQuantity: line.quantity,
         quantity: item.quantity,
       });
       adjustments.push({

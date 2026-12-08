@@ -16,12 +16,7 @@ import { buildCheckoutQuote, buildPrefillAddress } from "./quote.js";
 
 /** Dependencies for `getCheckout`, `createCheckoutOrder`, and `getCheckoutOrderStatus`. */
 export interface CheckoutUseCaseDependencies {
-  checkout: CheckoutRepository & {
-    lowerCartItemQuantitiesSilently(
-      cartId: string,
-      updates: readonly { variantId: string; quantity: number }[],
-    ): Promise<void>;
-  };
+  checkout: CheckoutRepository;
   gateway: PaymentGateway;
   imageUrls: ImageUrlResolver;
   clock: CheckoutClock;
@@ -73,6 +68,7 @@ export async function getCheckout(
   if (built.loweredToPersist.length > 0 && readContext.cartId) {
     await deps.checkout.lowerCartItemQuantitiesSilently(
       readContext.cartId,
+      readContext.cartUpdatedAt,
       built.loweredToPersist,
     );
   }

@@ -23,10 +23,44 @@ const stripePromiseCache = new Map<string, Promise<Stripe | null>>();
 function getStripePromise(publishableKey: string): Promise<Stripe | null> {
   let promise = stripePromiseCache.get(publishableKey);
   if (!promise) {
-    promise = loadStripe(publishableKey);
+    promise = loadStripe(publishableKey).then(
+      (instance) => {
+        if (
+          instance === null &&
+          stripePromiseCache.get(publishableKey) === promise
+        ) {
+          stripePromiseCache.delete(publishableKey);
+        }
+        return instance;
+      },
+      (error: unknown) => {
+        if (stripePromiseCache.get(publishableKey) === promise) {
+          stripePromiseCache.delete(publishableKey);
+        }
+        throw error;
+      },
+    );
     stripePromiseCache.set(publishableKey, promise);
   }
   return promise;
+}
+
+function clearStripePromise(publishableKey: string): void {
+  stripePromiseCache.delete(publishableKey);
+}
+
+function buildInitialElementsOptions(
+  amountMinor: number,
+  currency: CurrencyCode,
+  isDark: boolean,
+): StripeElementsOptionsMode {
+  return {
+    mode: "payment",
+    amount: amountMinor,
+    currency: currency.toLowerCase(),
+    allowedPaymentMethodTypes: currency === "USD" ? ["card", "link"] : ["card"],
+    appearance: buildStripeAppearance(isDark),
+  };
 }
 
 /** Props for {@link StripePaymentSection}. */
@@ -50,6 +84,7 @@ interface InnerStripePaymentFormProps {
   onBeforeSubmit: () => boolean;
   onCreateOrder: () => Promise<CheckoutOrderCreateResponseDto | null>;
   onConfirmedWithoutRedirect: (orderNumber: string) => void;
+  onLoadError: () => void;
 }
 
 function InnerStripePaymentForm({
@@ -61,6 +96,7 @@ function InnerStripePaymentForm({
   onBeforeSubmit,
   onCreateOrder,
   onConfirmedWithoutRedirect,
+  onLoadError,
 }: InnerStripePaymentFormProps) {
   const stripe = useStripe();
   const elements = useElements();
@@ -151,7 +187,10 @@ function InnerStripePaymentForm({
   return (
     <div className="space-y-4">
       <div className="rounded-lg border border-border bg-surface p-4">
-        <PaymentElement options={{ layout: "tabs" }} />
+        <PaymentElement
+          options={{ layout: "tabs" }}
+          onLoadError={onLoadError}
+        />
       </div>
 
       {paymentError ? (
@@ -206,22 +245,99 @@ export function StripePaymentSection({
 }: StripePaymentSectionProps) {
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === "dark";
-  const stripePromise = useMemo(
+  const [retryCount, setRetryCount] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [stripePromise, setStripePromise] = useState<Promise<Stripe | null>>(
     () => getStripePromise(publishableKey),
-    [publishableKey],
   );
 
-  // Initial options seed `<Elements>` once; subsequent updates flow through `elements.update`.
-  const [initialOptions] = useState<StripeElementsOptionsMode>(() => ({
-    mode: "payment",
-    amount: amountMinor,
-    currency: currency.toLowerCase(),
-    allowedPaymentMethodTypes: currency === "USD" ? ["card", "link"] : ["card"],
-    appearance: buildStripeAppearance(isDark),
-  }));
+  // Initial options seed `<Elements>` once per mount/retry; subsequent updates flow through `elements.update`.
+  const [initialOptions, setInitialOptions] =
+    useState<StripeElementsOptionsMode>(() =>
+      buildInitialElementsOptions(amountMinor, currency, isDark),
+    );
+
+  // Prevent `@stripe/react-stripe-js` from creating an unhandled rejection when `loadStripe` rejects.
+  const elementsStripePromise = useMemo(
+    () => stripePromise.catch(() => null),
+    [stripePromise],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    stripePromise.then(
+      (instance) => {
+        if (!cancelled && instance === null) {
+          setLoadFailed(true);
+        }
+      },
+      () => {
+        if (!cancelled) {
+          setLoadFailed(true);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [stripePromise]);
+
+  function handleRetryLoad(): void {
+    clearStripePromise(publishableKey);
+    setLoadFailed(false);
+    setInitialOptions(
+      buildInitialElementsOptions(amountMinor, currency, isDark),
+    );
+    setRetryCount((count) => count + 1);
+    setStripePromise(getStripePromise(publishableKey));
+  }
+
+  if (loadFailed) {
+    return (
+      <div className="space-y-4">
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-lg border border-destructive bg-destructive/10 p-4 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle
+              className="mt-0.5 size-4 shrink-0"
+              aria-hidden="true"
+            />
+            <span>
+              We could not load the payment form. Check your connection or ad
+              blocker and try again.
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleRetryLoad}
+            className="min-h-[44px] shrink-0 bg-card text-foreground"
+          >
+            Try again
+          </Button>
+        </div>
+
+        <Button
+          type="button"
+          disabled
+          className="min-h-[44px] w-full text-base font-medium"
+        >
+          <Lock className="size-4" aria-hidden="true" />
+          <span>{payLabel}</span>
+        </Button>
+      </div>
+    );
+  }
 
   return (
-    <Elements stripe={stripePromise} options={initialOptions}>
+    <Elements
+      key={`${publishableKey}:${String(retryCount)}`}
+      stripe={elementsStripePromise}
+      options={initialOptions}
+    >
       <InnerStripePaymentForm
         amountMinor={amountMinor}
         currency={currency}
@@ -231,6 +347,9 @@ export function StripePaymentSection({
         onBeforeSubmit={onBeforeSubmit}
         onCreateOrder={onCreateOrder}
         onConfirmedWithoutRedirect={onConfirmedWithoutRedirect}
+        onLoadError={() => {
+          setLoadFailed(true);
+        }}
       />
     </Elements>
   );

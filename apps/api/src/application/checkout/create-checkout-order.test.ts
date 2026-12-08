@@ -183,6 +183,7 @@ function makeDeps(overrides: StubCheckoutOverrides = {}): {
   deps: CheckoutUseCaseDependencies;
   gateway: FakeStripeGateway;
   cancelledPaymentIds: string[];
+  getCustomerContextCalls: () => number;
 } {
   const gateway = new FakeStripeGateway();
   const cancelledPaymentIds: string[] = [];
@@ -190,23 +191,24 @@ function makeDeps(overrides: StubCheckoutOverrides = {}): {
 
   const defaultContext = makeCartContext(overrides.activePendingOrder ?? null);
 
-  const checkout: CheckoutRepository & {
-    lowerCartItemQuantitiesSilently(
-      cartId: string,
-      updates: readonly { variantId: string; quantity: number }[],
-    ): Promise<void>;
-  } = {
-    getCustomerContext: () =>
-      Promise.resolve({
-        user: {
-          id: "user-1",
-          name: "Amina Rahman",
-          email: "amina@example.com",
-          phone: "+8801711000000",
-          emailVerified: true,
-        },
+  const defaultUser = {
+    id: "user-1",
+    name: "Amina Rahman",
+    email: "amina@example.com",
+    phone: "+8801711000000",
+    emailVerified: true,
+  };
+  let customerContextCalls = 0;
+
+  const checkout: CheckoutRepository = {
+    findCustomerProfile: () => Promise.resolve(defaultUser),
+    getCustomerContext: () => {
+      customerContextCalls += 1;
+      return Promise.resolve({
+        user: defaultUser,
         latestShippingAddress: null,
-      }),
+      });
+    },
     loadReadContext: async () => {
       loadReadCount += 1;
       if (overrides.onLoadReadContext) {
@@ -275,7 +277,12 @@ function makeDeps(overrides: StubCheckoutOverrides = {}): {
     },
   };
 
-  return { deps, gateway, cancelledPaymentIds };
+  return {
+    deps,
+    gateway,
+    cancelledPaymentIds,
+    getCustomerContextCalls: () => customerContextCalls,
+  };
 }
 
 describe("createCheckoutOrder error resilience", () => {
@@ -431,5 +438,14 @@ describe("createCheckoutOrder error resilience", () => {
     expect(appError.statusCode).toBe(409);
     expect(appError.code).toBe("CHECKOUT_CHANGED");
     expect(appError.details).toBeUndefined();
+  });
+
+  it("loads only customer profile during order creation without scanning prefill order history", async () => {
+    const { deps, getCustomerContextCalls } = makeDeps();
+
+    const created = await createCheckoutOrder(deps, "user-1", VALID_INPUT);
+
+    expect(created.orderNumber).toBe("CP-261207-0001");
+    expect(getCustomerContextCalls()).toBe(0);
   });
 });

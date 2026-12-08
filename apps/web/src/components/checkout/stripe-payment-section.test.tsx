@@ -1,4 +1,10 @@
-import type { ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,15 +24,21 @@ const {
   mockConfirmPayment,
   mockElementsMountCount,
   lastElementsOptions,
+  mockAsyncElementsResolution,
 } = vi.hoisted(() => ({
   mockThemeState: { resolvedTheme: "light" },
-  mockLoadStripe: vi.fn(() => Promise.resolve({})),
+  mockLoadStripe: vi.fn<() => Promise<Record<string, unknown> | null>>(() =>
+    Promise.resolve({}),
+  ),
   mockElementsUpdate: vi.fn<(options: Record<string, unknown>) => void>(),
   mockElementsSubmit: vi.fn(),
   mockConfirmPayment: vi.fn(),
   mockElementsMountCount: { count: 0 },
   lastElementsOptions: { value: null as Record<string, unknown> | null },
+  mockAsyncElementsResolution: { enabled: false },
 }));
+
+const MockStripeReadyContext = createContext(true);
 
 vi.mock("next-themes", () => ({
   useTheme: () => ({ resolvedTheme: mockThemeState.resolvedTheme }),
@@ -50,24 +62,60 @@ vi.mock("@stripe/stripe-js/pure", () => ({
 
 vi.mock("@stripe/react-stripe-js", () => ({
   Elements: ({
+    stripe,
     options,
     children,
   }: {
+    stripe: unknown;
     options: Record<string, unknown>;
     children: ReactNode;
   }) => {
     lastElementsOptions.value = options;
     mockElementsMountCount.count += 1;
-    return <div data-testid="mock-stripe-elements">{children}</div>;
+    const [ready, setReady] = useState(!mockAsyncElementsResolution.enabled);
+
+    useEffect(() => {
+      if (!mockAsyncElementsResolution.enabled) {
+        return;
+      }
+      let cancelled = false;
+      Promise.resolve(stripe).then(
+        (instance) => {
+          if (!cancelled) {
+            setReady(instance !== null && instance !== undefined);
+          }
+        },
+        () => {
+          if (!cancelled) {
+            setReady(false);
+          }
+        },
+      );
+      return () => {
+        cancelled = true;
+      };
+    }, [stripe]);
+
+    return (
+      <MockStripeReadyContext.Provider value={ready}>
+        <div data-testid="mock-stripe-elements">{children}</div>
+      </MockStripeReadyContext.Provider>
+    );
   },
   PaymentElement: () => <div data-testid="mock-payment-element" />,
-  useStripe: () => ({
-    confirmPayment: mockConfirmPayment,
-  }),
-  useElements: () => ({
-    update: mockElementsUpdate,
-    submit: mockElementsSubmit,
-  }),
+  useStripe: () => {
+    const ready = useContext(MockStripeReadyContext);
+    return ready ? { confirmPayment: mockConfirmPayment } : null;
+  },
+  useElements: () => {
+    const ready = useContext(MockStripeReadyContext);
+    return ready
+      ? {
+          update: mockElementsUpdate,
+          submit: mockElementsSubmit,
+        }
+      : null;
+  },
 }));
 
 function makeCreatedOrder(): CheckoutOrderCreateResponseDto {
@@ -85,7 +133,9 @@ function makeCreatedOrder(): CheckoutOrderCreateResponseDto {
 describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
   beforeEach(() => {
     mockThemeState.resolvedTheme = "light";
-    mockLoadStripe.mockClear();
+    mockAsyncElementsResolution.enabled = false;
+    mockLoadStripe.mockReset();
+    mockLoadStripe.mockImplementation(() => Promise.resolve({}));
     mockElementsUpdate.mockReset();
     mockElementsSubmit.mockReset();
     mockConfirmPayment.mockReset();
@@ -348,5 +398,84 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
         allowedPaymentMethodTypes: ["card", "link"],
       }),
     );
+  });
+
+  it("shows an inline error with a working retry when loadStripe rejects", async () => {
+    const user = userEvent.setup();
+    mockAsyncElementsResolution.enabled = true;
+    mockLoadStripe
+      .mockRejectedValueOnce(new Error("Blocked script"))
+      .mockResolvedValueOnce({});
+
+    render(
+      <StripePaymentSection
+        publishableKey="pk_test_rejected_load"
+        amountMinor={197000}
+        currency="BDT"
+        payLabel="Pay ৳1,970.00"
+        disabled={false}
+        onBeforeSubmit={() => true}
+        onCreateOrder={() => Promise.resolve(makeCreatedOrder())}
+        onConfirmedWithoutRedirect={vi.fn()}
+      />,
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/could not load the payment form/i);
+    expect(alert).not.toHaveTextContent("Blocked script");
+    expect(
+      screen.getByRole("button", { name: "Pay ৳1,970.00" }),
+    ).toBeDisabled();
+
+    const retryButton = screen.getByRole("button", { name: /Try again/i });
+    await user.click(retryButton);
+
+    await waitFor(() => {
+      expect(mockLoadStripe).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Pay ৳1,970.00" }),
+      ).toBeEnabled();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows an inline error with a working retry when loadStripe resolves to null", async () => {
+    const user = userEvent.setup();
+    mockAsyncElementsResolution.enabled = true;
+    mockLoadStripe.mockResolvedValueOnce(null).mockResolvedValueOnce({});
+
+    render(
+      <StripePaymentSection
+        publishableKey="pk_test_null_load"
+        amountMinor={197000}
+        currency="BDT"
+        payLabel="Pay ৳1,970.00"
+        disabled={false}
+        onBeforeSubmit={() => true}
+        onCreateOrder={() => Promise.resolve(makeCreatedOrder())}
+        onConfirmedWithoutRedirect={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not load the payment form/i,
+    );
+    expect(
+      screen.getByRole("button", { name: "Pay ৳1,970.00" }),
+    ).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: /Try again/i }));
+
+    await waitFor(() => {
+      expect(mockLoadStripe).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Pay ৳1,970.00" }),
+      ).toBeEnabled();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

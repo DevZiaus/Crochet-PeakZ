@@ -107,6 +107,13 @@ export interface CheckoutUserSnapshot {
   emailVerified: boolean;
 }
 
+/** Conditional silent cart quantity lowering derived from a checkout read. */
+export interface LoweredCartItemUpdate {
+  variantId: string;
+  previousQuantity: number;
+  quantity: number;
+}
+
 /** Persisted Payment row projection used across checkout use cases. */
 export interface PaymentRecord {
   id: string;
@@ -255,7 +262,13 @@ export interface CheckoutLogger {
 
 /** Repository port abstracting all checkout PostgreSQL persistence and locking. */
 export interface CheckoutRepository {
-  /** Loads customer profile and latest non-`REPLACED` order address snapshot. */
+  /** Loads only the customer profile snapshot (no order history scan). */
+  findCustomerProfile(userId: string): Promise<CheckoutUserSnapshot | null>;
+
+  /**
+   * Loads customer profile and latest valid non-`REPLACED` order address
+   * snapshot from a bounded window of recent orders with a non null address.
+   */
   getCustomerContext(userId: string): Promise<{
     user: CheckoutUserSnapshot | null;
     latestShippingAddress: unknown;
@@ -263,6 +276,17 @@ export interface CheckoutRepository {
 
   /** Loads unlocked checkout read state (cart, catalog, active pending order, shipping zones). */
   loadReadContext(userId: string, now: Date): Promise<CheckoutCartContext>;
+
+  /**
+   * Conditionally lowers cart item quantities discovered during a checkout read
+   * without bumping `carts.updated_at`. Skips any update if the cart or line
+   * quantity changed concurrently since the read.
+   */
+  lowerCartItemQuantitiesSilently(
+    cartId: string,
+    expectedCartUpdatedAt: Date | null,
+    updates: readonly LoweredCartItemUpdate[],
+  ): Promise<void>;
 
   /** Finds a customer's current `PENDING_PAYMENT` order, if any. */
   findPendingOrderByUserId(userId: string): Promise<OrderRecord | null>;

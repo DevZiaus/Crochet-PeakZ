@@ -705,6 +705,212 @@ describe("CheckoutClient component", () => {
       await screen.findByRole("button", { name: /Pay ৳2,270/ }),
     ).toBeInTheDocument();
   });
+
+  it("keeps Pay disabled and blocks order creation while a visitor cart merge is still running on a non empty initial quote (AC-2)", async () => {
+    const user = userEvent.setup();
+    const productId = "0194f3e0-1111-7abc-8def-012345678911";
+    const variantId = "0194f3e0-2222-7abc-8def-012345678922";
+    const customer: AuthUser = {
+      id: "0194f3e0-3333-7abc-8def-012345678933",
+      name: "Nadia Rahman",
+      email: "nadia@example.com",
+      role: "CUSTOMER",
+      avatarUrl: null,
+      emailVerified: true,
+    };
+
+    const completeAddress = {
+      fullName: "Nadia Rahman",
+      phone: "+8801711000000",
+      streetAddress: "House 12, Road 4",
+      city: "Dhaka",
+      countryCode: "BD",
+    };
+
+    const initialPayload = makePayload({ prefillAddress: completeAddress });
+    const baseLine = initialPayload.quote.lines[0];
+    if (!baseLine) {
+      throw new Error("Expected base checkout line");
+    }
+    const mergedPayload = makePayload({
+      prefillAddress: completeAddress,
+      quote: {
+        lines: [
+          baseLine,
+          {
+            ...baseLine,
+            productId,
+            variantId,
+            slug: "rose-keychain",
+            title: "Rose Crochet Keychain",
+            variantLabel: "Crimson",
+            unitPriceBdt: 900,
+            unitPriceUsd: 11,
+            quantity: 1,
+            lineTotal: 900,
+          },
+        ],
+        subtotal: 2700,
+        shipping: { zoneName: "Domestic BD", amount: 170 },
+        total: 2870,
+      },
+    });
+
+    useGuestCartStore.getState().clearGuestCart();
+    useGuestCartStore.getState().addOrIncrementLine(productId, variantId);
+
+    let resolveMerge: ((response: Response) => void) | null = null;
+    const mergePromise = new Promise<Response>((resolve) => {
+      resolveMerge = resolve;
+    });
+    let resolveRequote: ((response: Response) => void) | null = null;
+    const requotePromise = new Promise<Response>((resolve) => {
+      resolveRequote = resolve;
+    });
+    const orderCreateRequests: Array<{ expectedTotal?: number }> = [];
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      if (url.includes("/api/auth/me")) {
+        return Promise.resolve(jsonResponse(customer));
+      }
+      if (url.includes("/api/cart/merge")) {
+        return mergePromise;
+      }
+      if (url.includes("/api/checkout/orders") && init?.method === "POST") {
+        const parsed =
+          typeof init.body === "string"
+            ? (JSON.parse(init.body) as { expectedTotal?: number })
+            : {};
+        orderCreateRequests.push(parsed);
+        return Promise.resolve(
+          jsonResponse({
+            data: {
+              orderNumber: "CP-261208-0001",
+              clientSecret: "fake_secret_merged",
+              currency: "BDT",
+              subtotal: 2700,
+              shipping: 170,
+              total: 2870,
+              expiresAt: "2026-12-08T15:00:00.000Z",
+            },
+          }),
+        );
+      }
+      if (url.includes("/api/checkout/test-events")) {
+        return Promise.resolve(jsonResponse({ received: true }));
+      }
+      if (url.includes("/api/checkout")) {
+        return requotePromise;
+      }
+      return Promise.resolve(jsonResponse({ data: { lines: [] } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const { container } = render(
+        <SessionProvider>
+          <CartProvider>
+            <CurrencyProvider currency="BDT">
+              <CheckoutClient
+                initialPayload={initialPayload}
+                effectivePaymentMode="fake"
+                stripePublishableKey={null}
+              />
+            </CurrencyProvider>
+          </CartProvider>
+        </SessionProvider>,
+      );
+
+      // Phase 1: visitor cart merge is still in flight (!cartReady) -> Pay disabled, no order request
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          expect.stringContaining("/api/cart/merge"),
+          expect.any(Object),
+        );
+      });
+
+      const earlyPayButton = screen.getByRole("button", {
+        name: /Pay ৳1,970/,
+      });
+      expect(earlyPayButton).toBeDisabled();
+      await user.click(earlyPayButton);
+      expect(orderCreateRequests).toHaveLength(0);
+
+      // Phase 2: merge resolves, post merge requote starts (needsMergeRequote) -> skeleton shown, still no order request
+      const finishMerge = resolveMerge as ((response: Response) => void) | null;
+      if (!finishMerge) {
+        throw new Error("Expected merge resolver");
+      }
+      await act(async () => {
+        finishMerge(
+          jsonResponse({
+            data: {
+              lines: mergedPayload.quote.lines.map(
+                ({ lineTotal: _lineTotal, ...cartLine }) => cartLine,
+              ),
+              adjustments: [],
+            },
+          }),
+        );
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          expect.stringContaining("/api/checkout?"),
+          expect.any(Object),
+        );
+      });
+      expect(container.querySelector('[aria-busy="true"]')).toBeInTheDocument();
+      expect(orderCreateRequests).toHaveLength(0);
+
+      // Phase 3: post merge requote resolves -> merged total rendered and Pay enables
+      const finishRequote = resolveRequote as
+        ((response: Response) => void) | null;
+      if (!finishRequote) {
+        throw new Error("Expected requote resolver");
+      }
+      await act(async () => {
+        finishRequote(jsonResponse({ data: mergedPayload }));
+        await Promise.resolve();
+      });
+
+      const mergedPayButton = await screen.findByRole("button", {
+        name: /Pay ৳2,870/,
+      });
+      await waitFor(() => {
+        expect(mergedPayButton).toBeEnabled();
+      });
+      expect(orderCreateRequests).toHaveLength(0);
+
+      await user.click(mergedPayButton);
+      await waitFor(() => {
+        expect(orderCreateRequests).toEqual([
+          expect.objectContaining({ expectedTotal: 2870 }),
+        ]);
+      });
+
+      const quoteCalls = fetchMock.mock.calls.filter(([input]) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        return url.includes("/api/checkout?");
+      });
+      expect(quoteCalls).toHaveLength(1);
+    } finally {
+      useGuestCartStore.getState().clearGuestCart();
+    }
+  });
 });
 
 describe("OrderCompleteClient component (AC-15)", () => {

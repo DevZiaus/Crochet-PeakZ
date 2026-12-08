@@ -285,13 +285,14 @@ export function CheckoutClient({
 
   // If CartProvider completed a visitor cart merge after mount, requote once before checking redirect (AC-2).
   useEffect(() => {
-    if (!cartReady) {
+    if (!cartReady || !needsMergeRequote) {
       return;
     }
     if (cartMergeVersion > inFlightMergeVersionRef.current) {
       inFlightMergeVersionRef.current = cartMergeVersion;
       const targetVersion = cartMergeVersion;
       let cancelled = false;
+      let completed = false;
       queueMicrotask(() => {
         if (cancelled) {
           return;
@@ -302,6 +303,7 @@ export function CheckoutClient({
             if (cancelled) {
               return;
             }
+            completed = true;
             if (nextQuote !== null) {
               setHandledMergeVersion(targetVersion);
               setMergeRequoteFailed(false);
@@ -313,7 +315,7 @@ export function CheckoutClient({
       });
       return () => {
         cancelled = true;
-        if (inFlightMergeVersionRef.current === targetVersion) {
+        if (!completed && inFlightMergeVersionRef.current === targetVersion) {
           inFlightMergeVersionRef.current = handledMergeVersion;
         }
       };
@@ -325,6 +327,7 @@ export function CheckoutClient({
     cartReady,
     form.countryCode,
     handledMergeVersion,
+    needsMergeRequote,
     performRequote,
   ]);
 
@@ -443,6 +446,10 @@ export function CheckoutClient({
   }
 
   function handleBeforeSubmit(): boolean {
+    if (!cartReady || needsMergeRequote || mergeRequoteFailed || requoting) {
+      return false;
+    }
+
     setOrderError(null);
     const { errors } = validateFormState(form);
     setFieldErrors(errors);
@@ -460,6 +467,10 @@ export function CheckoutClient({
   }
 
   async function handleCreateOrder(): Promise<CheckoutOrderCreateResponseDto | null> {
+    if (!cartReady || needsMergeRequote || mergeRequoteFailed || requoting) {
+      return null;
+    }
+
     const { address, notes } = validateFormState(form);
     if (!address || quote.total === null) {
       return null;
@@ -669,6 +680,8 @@ export function CheckoutClient({
     paymentMode === "disabled" ||
     shippingUnavailable ||
     cartUnavailableAfterDrift ||
+    !cartReady ||
+    needsMergeRequote ||
     mergeRequoteFailed ||
     requoting;
 
