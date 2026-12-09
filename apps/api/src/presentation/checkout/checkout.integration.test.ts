@@ -3404,4 +3404,225 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       findManySpy.mockRestore();
     }
   });
+
+  it("reuses a concurrently attached fresh attempt instead of creating a second live PaymentIntent during canceled-intent retries (AC-10)", async () => {
+    const buyer = await createTestUser();
+    const prod = await createTestProduct({
+      title: "Canceled Intent Race Blanket",
+      stockQuantity: 2,
+    });
+    await seedCartItems(buyer.user.id, [
+      { productId: prod.id, variantId: prod.variantId, quantity: 1 },
+    ]);
+
+    const initialRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(initialRes.status).toBe(200);
+    const initialOrder = (
+      (await initialRes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const initialDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(initialOrder.orderNumber),
+      "initial canceled race order",
+    );
+    const canceledPi = requireDefined(
+      initialDb.payments[0]?.providerReference,
+      "initial payment intent",
+    );
+    fakeGateway.setIntentState(canceledPi, { status: "canceled" });
+
+    // Interleaving: Request B retrieves canceled attempt 1, then pauses while Request A
+    // completes its own retry and attaches fresh attempt 2 before Request B reloads the order.
+    let releaseRequestB!: () => void;
+    const requestBReadyToResume = new Promise<void>((resolve) => {
+      releaseRequestB = resolve;
+    });
+    let markRequestBEnteredRetrieve!: () => void;
+    const requestBEnteredRetrieve = new Promise<void>((resolve) => {
+      markRequestBEnteredRetrieve = resolve;
+    });
+
+    let retrieveCalls = 0;
+    fakeGateway.setRetrieveInterceptor(async (ref, defaultRetrieve) => {
+      const snapshot = await defaultRetrieve();
+      if (ref === canceledPi) {
+        retrieveCalls += 1;
+        if (retrieveCalls === 1) {
+          markRequestBEnteredRetrieve();
+          await requestBReadyToResume;
+        }
+      }
+      return snapshot;
+    });
+
+    const requestBPromise = fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+
+    await requestBEnteredRetrieve;
+
+    const requestARes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(requestARes.status).toBe(200);
+    const requestAData = (
+      (await requestARes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+
+    // Request A has inserted attempt 2; now let Request B proceed
+    releaseRequestB();
+    const requestBRes = await requestBPromise;
+    fakeGateway.setRetrieveInterceptor(null);
+
+    expect(requestBRes.status).toBe(200);
+    const requestBData = (
+      (await requestBRes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+
+    expect(requestBData.orderNumber).toBe(initialOrder.orderNumber);
+    expect(requestBData.clientSecret).toBe(requestAData.clientSecret);
+    expect(requestAData.clientSecret).not.toBe(initialOrder.clientSecret);
+
+    const updatedDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(initialOrder.orderNumber),
+      "order after concurrent canceled-intent retries",
+    );
+    expect(updatedDb.payments).toHaveLength(2);
+    expect(updatedDb.payments[0]?.status).toBe("CANCELLED");
+    expect(updatedDb.payments[1]?.status).toBe("PENDING");
+
+    const orderCreateKeys = fakeGateway
+      .getCreateHistory()
+      .filter((entry) => entry.metadata.orderId === initialDb.id)
+      .map((entry) => entry.idempotencyKey);
+    expect(orderCreateKeys).toEqual([
+      `order:${initialDb.id}:pi:1`,
+      `order:${initialDb.id}:pi:2`,
+    ]);
+
+    // Defense in depth: repository refuses to record a second distinct active attempt
+    const activePi = requireDefined(
+      updatedDb.payments[1]?.providerReference,
+      "active attempt 2 reference",
+    );
+    const conflictingRecord =
+      await checkoutRepo.recordPaymentAttemptIfOrderPending({
+        orderId: initialDb.id,
+        providerReference: `pi_fake_conflicting_${randomUUID().slice(0, 8)}`,
+        amount: initialDb.totalAmount,
+        currency: "BDT",
+        now: currentNow,
+      });
+    expect(conflictingRecord.outcome).toBe("ACTIVE_ATTEMPT_EXISTS");
+    if (conflictingRecord.outcome === "ACTIVE_ATTEMPT_EXISTS") {
+      expect(conflictingRecord.activeProviderReference).toBe(activePi);
+      expect(conflictingRecord.payment.status).toBe("CANCELLED");
+    }
+  });
+
+  it("does not cancel a concurrently recovered pending order when the original initial create fails (AC-10)", async () => {
+    const buyer = await createTestUser();
+    const ooak = await createTestProduct({
+      title: "Initial Create Recovery Piece",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyer.user.id, [
+      { productId: ooak.id, variantId: ooak.variantId, quantity: 1 },
+    ]);
+
+    let requestBRes: Response | null = null;
+    fakeGateway.setCreateInterceptor(async (_input, _defaultCreate) => {
+      // Request A has committed the PENDING_PAYMENT order (0 payments, stock = 0).
+      // Clear interceptor so Request B recovers the order and attaches attempt 1 before Request A throws.
+      fakeGateway.setCreateInterceptor(null);
+      requestBRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+        method: "POST",
+        headers: authHeaders(buyer.accessToken),
+        body: JSON.stringify({
+          currency: "BDT",
+          shippingAddress: VALID_BD_ADDRESS,
+          expectedTotal: 1670,
+        }),
+      });
+      throw new PaymentProviderError("Simulated delayed create failure");
+    });
+
+    const requestARes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+
+    expect(requestARes.status).toBe(502);
+    const recoveredRes = requireDefined(
+      requestBRes as Response | null,
+      "concurrent recovery response",
+    );
+    expect(recoveredRes.status).toBe(200);
+    const recoveredData = (
+      (await recoveredRes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+
+    // Order must stay PENDING_PAYMENT with its attached attempt and stock hold intact
+    const persisted = requireDefined(
+      await checkoutRepo.findOrderByNumber(recoveredData.orderNumber),
+      "recovered order after delayed failure",
+    );
+    expect(persisted.orderStatus).toBe("PENDING_PAYMENT");
+    expect(persisted.paymentStatus).toBe("UNPAID");
+    expect(persisted.cancelReason).toBeNull();
+    expect(persisted.payments).toHaveLength(1);
+    expect(persisted.payments[0]?.status).toBe("PENDING");
+    expect(
+      (
+        await database.client.productVariant.findUniqueOrThrow({
+          where: { id: ooak.variantId },
+        })
+      ).stockQuantity,
+    ).toBe(0);
+
+    // Confirming the recovered intent succeeds cleanly without late-success refund
+    const recoveredPi = requireDefined(
+      persisted.payments[0]?.providerReference,
+      "recovered payment intent",
+    );
+    const webhookRes = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: recoveredPi,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(webhookRes.status).toBe(200);
+
+    const confirmed = await checkoutRepo.findOrderByNumber(
+      recoveredData.orderNumber,
+    );
+    expect(confirmed?.orderStatus).toBe("CONFIRMED");
+    expect(confirmed?.paymentStatus).toBe("PAID");
+    expect(fakeGateway.getRefunds()).toHaveLength(0);
+  });
 });

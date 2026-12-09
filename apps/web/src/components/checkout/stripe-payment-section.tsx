@@ -102,29 +102,69 @@ function InnerStripePaymentForm({
   const elements = useElements();
   const [submitting, setSubmitting] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
-  const lastUpdatedRef = useRef<string>("");
+  const [syncedSignature, setSyncedSignature] = useState<string>("");
+  const [updateFailedSignature, setUpdateFailedSignature] = useState<
+    string | null
+  >(null);
+  const [updateRetryCount, setUpdateRetryCount] = useState(0);
+  const lastSyncedRef = useRef<string>("");
+
+  const signature = `${String(amountMinor)}:${currency}:${String(isDark)}`;
+  const updateFailed = updateFailedSignature === signature;
+  const elementsSynced = elements !== null && syncedSignature === signature;
+  const payDisabled =
+    disabled || submitting || !stripe || !elementsSynced || updateFailed;
 
   useEffect(() => {
     if (!elements) {
       return;
     }
-    const allowedPaymentMethodTypes =
-      currency === "USD" ? ["card", "link"] : ["card"];
-    const signature = `${String(amountMinor)}:${currency}:${String(isDark)}`;
-    if (lastUpdatedRef.current === signature) {
+    if (lastSyncedRef.current === signature) {
       return;
     }
-    lastUpdatedRef.current = signature;
-    void elements.update({
-      amount: amountMinor,
-      currency: currency.toLowerCase(),
-      allowedPaymentMethodTypes,
-      appearance: buildStripeAppearance(isDark),
-    });
-  }, [amountMinor, currency, elements, isDark]);
+    let cancelled = false;
+    const allowedPaymentMethodTypes =
+      currency === "USD" ? ["card", "link"] : ["card"];
+
+    elements
+      .update({
+        amount: amountMinor,
+        currency: currency.toLowerCase(),
+        allowedPaymentMethodTypes,
+        appearance: buildStripeAppearance(isDark),
+      })
+      .then(
+        () => {
+          if (!cancelled) {
+            lastSyncedRef.current = signature;
+            setSyncedSignature(signature);
+            setUpdateFailedSignature(null);
+          }
+        },
+        () => {
+          if (!cancelled) {
+            setUpdateFailedSignature(signature);
+          }
+        },
+      );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [amountMinor, currency, elements, isDark, signature, updateRetryCount]);
+
+  function handleRetryUpdate(): void {
+    setUpdateFailedSignature(null);
+    setUpdateRetryCount((count) => count + 1);
+  }
 
   async function handlePay(): Promise<void> {
-    if (submitting || disabled) {
+    if (
+      submitting ||
+      disabled ||
+      updateFailed ||
+      syncedSignature !== signature
+    ) {
       return;
     }
 
@@ -193,6 +233,33 @@ function InnerStripePaymentForm({
         />
       </div>
 
+      {updateFailed ? (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-lg border border-destructive bg-destructive/10 p-3.5 text-sm text-destructive sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle
+              className="mt-0.5 size-4 shrink-0"
+              aria-hidden="true"
+            />
+            <span>
+              We could not update the payment form for your latest order total.
+              Please try again.
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleRetryUpdate}
+            className="min-h-[44px] shrink-0 bg-card text-foreground"
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
+
       {paymentError ? (
         <div
           role="alert"
@@ -205,7 +272,7 @@ function InnerStripePaymentForm({
 
       <Button
         type="button"
-        disabled={disabled || submitting || !stripe || !elements}
+        disabled={payDisabled}
         aria-busy={submitting || undefined}
         onClick={() => {
           void handlePay();

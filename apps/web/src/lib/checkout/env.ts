@@ -4,6 +4,8 @@ import { getWebAuthEnv } from "@/lib/auth/web-env";
 const PLACEHOLDER_PATTERN =
   /change[-_ ]?me|placeholder|your[-_ ]?(secret|key|value)|^\.+$/i;
 
+const STRIPE_PUBLISHABLE_KEY_PATTERN = /^pk_(?:test|live)_[A-Za-z0-9]+$/;
+
 /**
  * Checks whether an environment variable holds a real non placeholder value.
  * Matches `web-env.ts` and `apps/api/src/config/env.ts` placeholder rules.
@@ -28,19 +30,25 @@ export function isFakeStripeTransport(
 
 /**
  * Reads `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` at runtime on the server.
- * Returns `null` when blank or set to a placeholder; never fails `next build`.
+ * Accepts only non placeholder Stripe publishable keys (`pk_test_...` or
+ * `pk_live_...`), returning `null` for blank, placeholder, secret shaped, or
+ * malformed values; never fails `next build`.
  */
 export function readRuntimeStripePublishableKey(
   source: Readonly<Record<string, string | undefined>> = process.env,
 ): string | null {
   const raw = source["NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY"];
-  return isRealEnvValue(raw) ? raw.trim() : null;
+  if (!isRealEnvValue(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return STRIPE_PUBLISHABLE_KEY_PATTERN.test(trimmed) ? trimmed : null;
 }
 
 /**
  * Resolves the effective payment mode shown in the browser.
  * Downgrades `"stripe"` to `"disabled"` when the publishable key is missing or
- * a placeholder (AC-17).
+ * invalid (AC-17).
  */
 export function resolveWebPaymentMode(
   apiPaymentMode: PaymentMode,
@@ -57,8 +65,8 @@ export function resolveWebPaymentMode(
  * `src/instrumentation.ts`, never during `phase-production-build`).
  *
  * - Rejects `STRIPE_TRANSPORT=fake` whenever `WEB_APP_URL` uses `https://`.
- * - Requires a real `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` when
- *   `NODE_ENV=production` and `STRIPE_TRANSPORT !== "fake"`.
+ * - Requires a valid `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` (`pk_test_...` or
+ *   `pk_live_...`) when `NODE_ENV=production` and `STRIPE_TRANSPORT !== "fake"`.
  */
 export function validateWebStripeEnvOnStartup(
   source: Readonly<Record<string, string | undefined>> = process.env,
@@ -80,7 +88,7 @@ export function validateWebStripeEnvOnStartup(
     const publishableKey = readRuntimeStripePublishableKey(source);
     if (!publishableKey) {
       throw new Error(
-        "Missing required environment variable: NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY. Set a real Stripe publishable key in production.",
+        "Invalid or missing environment variable: NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY. Set a Stripe publishable key starting with pk_test_ or pk_live_ in production.",
       );
     }
   }

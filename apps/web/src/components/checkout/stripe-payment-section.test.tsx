@@ -30,7 +30,9 @@ const {
   mockLoadStripe: vi.fn<() => Promise<Record<string, unknown> | null>>(() =>
     Promise.resolve({}),
   ),
-  mockElementsUpdate: vi.fn<(options: Record<string, unknown>) => void>(),
+  mockElementsUpdate: vi.fn<
+    (options: Record<string, unknown>) => Promise<void>
+  >(() => Promise.resolve()),
   mockElementsSubmit: vi.fn(),
   mockConfirmPayment: vi.fn(),
   mockElementsMountCount: { count: 0 },
@@ -60,6 +62,12 @@ vi.mock("@stripe/stripe-js/pure", () => ({
   loadStripe: mockLoadStripe,
 }));
 
+const mockStripeInstance = { confirmPayment: mockConfirmPayment };
+const mockElementsInstance = {
+  update: mockElementsUpdate,
+  submit: mockElementsSubmit,
+};
+
 vi.mock("@stripe/react-stripe-js", () => ({
   Elements: ({
     stripe,
@@ -71,8 +79,11 @@ vi.mock("@stripe/react-stripe-js", () => ({
     children: ReactNode;
   }) => {
     lastElementsOptions.value = options;
-    mockElementsMountCount.count += 1;
     const [ready, setReady] = useState(!mockAsyncElementsResolution.enabled);
+
+    useEffect(() => {
+      mockElementsMountCount.count += 1;
+    }, []);
 
     useEffect(() => {
       if (!mockAsyncElementsResolution.enabled) {
@@ -105,16 +116,11 @@ vi.mock("@stripe/react-stripe-js", () => ({
   PaymentElement: () => <div data-testid="mock-payment-element" />,
   useStripe: () => {
     const ready = useContext(MockStripeReadyContext);
-    return ready ? { confirmPayment: mockConfirmPayment } : null;
+    return ready ? mockStripeInstance : null;
   },
   useElements: () => {
     const ready = useContext(MockStripeReadyContext);
-    return ready
-      ? {
-          update: mockElementsUpdate,
-          submit: mockElementsSubmit,
-        }
-      : null;
+    return ready ? mockElementsInstance : null;
   },
 }));
 
@@ -137,6 +143,7 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
     mockLoadStripe.mockReset();
     mockLoadStripe.mockImplementation(() => Promise.resolve({}));
     mockElementsUpdate.mockReset();
+    mockElementsUpdate.mockImplementation(() => Promise.resolve());
     mockElementsSubmit.mockReset();
     mockConfirmPayment.mockReset();
     mockElementsMountCount.count = 0;
@@ -148,7 +155,7 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
     vi.restoreAllMocks();
   });
 
-  it("seeds deferred Elements options and calls elements.update on amount, currency, payment method, and theme changes without remounting", () => {
+  it("seeds deferred Elements options and calls elements.update on amount, currency, payment method, and theme changes without remounting", async () => {
     const onBeforeSubmit = vi.fn(() => true);
     const onCreateOrder = vi.fn(() => Promise.resolve(makeCreatedOrder()));
     const onConfirmedWithoutRedirect = vi.fn();
@@ -179,6 +186,11 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
       allowedPaymentMethodTypes: ["card"],
       appearance: { theme: "stripe" },
     });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Pay ৳1,970.00" }),
+      ).toBeEnabled();
+    });
 
     // Switching to USD and dark theme updates Elements in place without remounting
     mockThemeState.resolvedTheme = "dark";
@@ -202,6 +214,9 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
       allowedPaymentMethodTypes: ["card", "link"],
       appearance: { theme: "night" },
     });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Pay $42.00" })).toBeEnabled();
+    });
   });
 
   it("shows Stripe decline text for resolved error results and safe inline errors for rejected Stripe.js promises", async () => {
@@ -224,6 +239,9 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
     );
 
     const payButton = screen.getByRole("button", { name: "Pay ৳1,970.00" });
+    await waitFor(() => {
+      expect(payButton).toBeEnabled();
+    });
 
     // 1. Resolved Stripe decline message stays verbatim
     mockElementsSubmit.mockResolvedValueOnce({});
@@ -477,5 +495,100 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
       ).toBeEnabled();
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps Pay disabled while elements.update is pending and allows retrying after a rejected update without unmounting PaymentElement", async () => {
+    const user = userEvent.setup();
+    let resolvePendingUpdate!: () => void;
+    const pendingUpdate = new Promise<void>((resolve) => {
+      resolvePendingUpdate = resolve;
+    });
+
+    mockElementsUpdate
+      .mockReturnValueOnce(Promise.resolve())
+      .mockReturnValueOnce(pendingUpdate)
+      .mockRejectedValueOnce(new Error("Stripe Elements update timeout"))
+      .mockReturnValueOnce(Promise.resolve());
+
+    const { rerender } = render(
+      <StripePaymentSection
+        publishableKey="pk_test_update_recovery"
+        amountMinor={197000}
+        currency="BDT"
+        payLabel="Pay ৳1,970.00"
+        disabled={false}
+        onBeforeSubmit={() => true}
+        onCreateOrder={() => Promise.resolve(makeCreatedOrder())}
+        onConfirmedWithoutRedirect={vi.fn()}
+      />,
+    );
+
+    const initialPay = screen.getByRole("button", { name: "Pay ৳1,970.00" });
+    await waitFor(() => {
+      expect(initialPay).toBeEnabled();
+    });
+
+    // Trigger an in-flight update (currency/amount change): Pay stays disabled until it settles
+    rerender(
+      <StripePaymentSection
+        publishableKey="pk_test_update_recovery"
+        amountMinor={2400}
+        currency="USD"
+        payLabel="Pay $24.00"
+        disabled={false}
+        onBeforeSubmit={() => true}
+        onCreateOrder={() => Promise.resolve(makeCreatedOrder())}
+        onConfirmedWithoutRedirect={vi.fn()}
+      />,
+    );
+
+    const usdPay = screen.getByRole("button", { name: "Pay $24.00" });
+    expect(usdPay).toBeDisabled();
+
+    resolvePendingUpdate();
+    await waitFor(() => {
+      expect(usdPay).toBeEnabled();
+    });
+
+    // Next update rejects: show accessible retry alert, keep PaymentElement mounted, keep Pay disabled
+    rerender(
+      <StripePaymentSection
+        publishableKey="pk_test_update_recovery"
+        amountMinor={4200}
+        currency="USD"
+        payLabel="Pay $42.00"
+        disabled={false}
+        onBeforeSubmit={() => true}
+        onCreateOrder={() => Promise.resolve(makeCreatedOrder())}
+        onConfirmedWithoutRedirect={vi.fn()}
+      />,
+    );
+
+    const updatedPay = screen.getByRole("button", { name: "Pay $42.00" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/could not update the payment form/i);
+    expect(alert).not.toHaveTextContent("Stripe Elements update timeout");
+    expect(updatedPay).toBeDisabled();
+    expect(screen.getByTestId("mock-payment-element")).toBeInTheDocument();
+    expect(mockElementsMountCount.count).toBe(1);
+
+    // Clicking Try again retries elements.update and re-enables Pay without remounting Elements
+    await user.click(screen.getByRole("button", { name: /Try again/i }));
+
+    await waitFor(() => {
+      expect(mockElementsUpdate).toHaveBeenCalledTimes(4);
+    });
+    expect(mockElementsUpdate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        amount: 4200,
+        currency: "usd",
+        allowedPaymentMethodTypes: ["card", "link"],
+      }),
+    );
+    await waitFor(() => {
+      expect(updatedPay).toBeEnabled();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mockElementsMountCount.count).toBe(1);
   });
 });

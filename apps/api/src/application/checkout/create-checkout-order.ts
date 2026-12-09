@@ -97,6 +97,7 @@ async function createAndRecordIntentForOrder(
         orderId: order.id,
         reason: "PAYMENT_FAILED",
         now,
+        onlyIfNoPaymentAttempts: true,
       });
     }
     if (error instanceof PaymentAmountTooSmallError) {
@@ -127,10 +128,12 @@ async function handleOrphanedIntentAndThrow(
     { outcome: "RECORDED" }
   >,
 ): Promise<never> {
-  await deps.gateway.cancelPaymentIntent(intent.id).catch(() => undefined);
-  await deps.checkout
-    .markPaymentCancelled(recordResult.payment.id)
-    .catch(() => undefined);
+  if (recordResult.payment.status !== "SUCCEEDED") {
+    await deps.gateway.cancelPaymentIntent(intent.id).catch(() => undefined);
+    await deps.checkout
+      .markPaymentCancelled(recordResult.payment.id)
+      .catch(() => undefined);
+  }
 
   if (recordResult.outcome === "ALREADY_CONFIRMED") {
     throw paymentInProgressError(recordResult.orderNumber);
@@ -207,6 +210,17 @@ async function handleNonReusedOutcome(
   throw checkoutChangedError(latestQuote);
 }
 
+async function cancelSupersededAndReloadOrder(
+  deps: CheckoutUseCaseDependencies,
+  orderId: string,
+  intentId: string,
+  paymentId: string,
+): Promise<OrderRecord | null> {
+  await deps.gateway.cancelPaymentIntent(intentId).catch(() => undefined);
+  await deps.checkout.markPaymentCancelled(paymentId).catch(() => undefined);
+  return deps.checkout.findOrderById(orderId);
+}
+
 async function reusePendingOrder(
   deps: CheckoutUseCaseDependencies,
   userId: string,
@@ -217,39 +231,280 @@ async function reusePendingOrder(
   expectedTotalMinor: number,
   freshQuote: ReturnType<typeof buildCheckoutQuote>["quote"],
 ): Promise<CheckoutOrderCreateResponseDto> {
-  const now = deps.clock.now();
-  const nextExpiresAt = computeOrderExpiry(now);
-  const notes = input.notes;
+  let currentOrder = order;
 
-  // Crash recovery: order was created but process crashed before inserting a Payment row.
-  const lastPayment = order.payments.at(-1);
-  if (!lastPayment) {
-    if (toMinorUnits(order.totalAmount) !== expectedTotalMinor) {
+  for (let reusePass = 0; reusePass < 3; reusePass += 1) {
+    const now = deps.clock.now();
+    const nextExpiresAt = computeOrderExpiry(now);
+    const notes = input.notes;
+
+    // Prefer the newest non-cancelled attempt when present; otherwise inspect the latest row.
+    const activePayment = [...currentOrder.payments]
+      .reverse()
+      .find((payment) => payment.status !== "CANCELLED");
+    const lastPayment = activePayment ?? currentOrder.payments.at(-1);
+
+    // Crash recovery: order was created but process crashed before inserting a Payment row.
+    if (!lastPayment) {
+      if (toMinorUnits(currentOrder.totalAmount) !== expectedTotalMinor) {
+        throw checkoutChangedError(freshQuote);
+      }
+
+      const { intent, recordResult } = await createAndRecordIntentForOrder(
+        deps,
+        currentOrder,
+        receiptEmail,
+        1,
+        false,
+      );
+      if (recordResult.outcome === "ACTIVE_ATTEMPT_EXISTS") {
+        const reloaded = await cancelSupersededAndReloadOrder(
+          deps,
+          currentOrder.id,
+          intent.id,
+          recordResult.payment.id,
+        );
+        if (
+          reloaded &&
+          reloaded.orderStatus === "PENDING_PAYMENT" &&
+          reloaded.paymentStatus === "UNPAID" &&
+          reloaded.payments.length > 0
+        ) {
+          currentOrder = reloaded;
+          continue;
+        }
+        if (
+          reloaded &&
+          (reloaded.orderStatus === "CONFIRMED" ||
+            reloaded.paymentStatus === "PAID")
+        ) {
+          throw paymentInProgressError(reloaded.orderNumber);
+        }
+        const latestQuote = await tryLoadFreshCheckoutQuote(
+          deps,
+          userId,
+          input,
+          emailVerified,
+        );
+        throw checkoutChangedError(latestQuote);
+      }
+      if (recordResult.outcome !== "RECORDED") {
+        await handleOrphanedIntentAndThrow(
+          deps,
+          userId,
+          input,
+          emailVerified,
+          intent,
+          recordResult,
+        );
+      }
+      const paymentRow = recordResult.payment;
+
+      const reuseResult = await deps.checkout.markOrderAndPaymentReused({
+        orderId: currentOrder.id,
+        paymentId: paymentRow.id,
+        expiresAt: nextExpiresAt,
+        notes,
+        now,
+      });
+      if (reuseResult.outcome !== "REUSED") {
+        await handleNonReusedOutcome(
+          deps,
+          userId,
+          input,
+          emailVerified,
+          reuseResult,
+          { providerReference: intent.id, paymentId: paymentRow.id },
+        );
+      }
+
+      if (!intent.clientSecret) {
+        throw paymentProviderHttpError();
+      }
+
+      return {
+        orderNumber: currentOrder.orderNumber,
+        clientSecret: intent.clientSecret,
+        currency: currentOrder.currency,
+        subtotal: currentOrder.subtotalAmount,
+        shipping: currentOrder.shippingAmount,
+        total: currentOrder.totalAmount,
+        expiresAt: nextExpiresAt.toISOString(),
+      };
+    }
+
+    let intent: PaymentIntentSnapshot;
+    try {
+      intent = await deps.gateway.retrievePaymentIntent(
+        lastPayment.providerReference,
+      );
+    } catch {
+      throw paymentProviderHttpError();
+    }
+
+    if (intent.status === "processing" || intent.status === "succeeded") {
+      if (intent.status === "succeeded") {
+        await confirmPayment(deps, {
+          orderId: currentOrder.id,
+          providerReference: intent.id,
+          amountReceivedMinor: intent.amountReceived,
+          currency: intent.currency,
+          source: "reconcile",
+        }).catch(() => undefined);
+      }
+      throw paymentInProgressError(currentOrder.orderNumber);
+    }
+
+    if (toMinorUnits(currentOrder.totalAmount) !== expectedTotalMinor) {
       throw checkoutChangedError(freshQuote);
     }
 
-    const { intent, recordResult } = await createAndRecordIntentForOrder(
-      deps,
-      order,
-      receiptEmail,
-      1,
-      false,
-    );
-    if (recordResult.outcome !== "RECORDED") {
-      await handleOrphanedIntentAndThrow(
-        deps,
-        userId,
-        input,
-        emailVerified,
-        intent,
-        recordResult,
+    if (intent.status === "canceled") {
+      await deps.checkout.markPaymentCancelled(lastPayment.id);
+
+      const currentBeforeCreate = await deps.checkout.findOrderById(
+        currentOrder.id,
       );
+      if (
+        !currentBeforeCreate ||
+        currentBeforeCreate.orderStatus === "CONFIRMED" ||
+        currentBeforeCreate.paymentStatus === "PAID"
+      ) {
+        if (currentBeforeCreate) {
+          throw paymentInProgressError(currentBeforeCreate.orderNumber);
+        }
+        const latestQuote = await tryLoadFreshCheckoutQuote(
+          deps,
+          userId,
+          input,
+          emailVerified,
+        );
+        throw checkoutChangedError(latestQuote);
+      }
+      if (
+        currentBeforeCreate.orderStatus !== "PENDING_PAYMENT" ||
+        currentBeforeCreate.paymentStatus !== "UNPAID"
+      ) {
+        const latestQuote = await tryLoadFreshCheckoutQuote(
+          deps,
+          userId,
+          input,
+          emailVerified,
+        );
+        throw checkoutChangedError(latestQuote);
+      }
+
+      if (
+        currentBeforeCreate.payments.some(
+          (payment) => payment.status === "SUCCEEDED",
+        )
+      ) {
+        throw paymentInProgressError(currentBeforeCreate.orderNumber);
+      }
+
+      // If another request already attached an active attempt, reuse/inspect it
+      // instead of creating a second live PaymentIntent for the same order.
+      const hasActiveAttempt = currentBeforeCreate.payments.some(
+        (payment) => payment.status !== "CANCELLED",
+      );
+      if (hasActiveAttempt) {
+        currentOrder = currentBeforeCreate;
+        continue;
+      }
+
+      const nextAttempt = currentBeforeCreate.payments.length + 1;
+      const { intent: freshIntent, recordResult } =
+        await createAndRecordIntentForOrder(
+          deps,
+          currentBeforeCreate,
+          receiptEmail,
+          nextAttempt,
+          false,
+        );
+      if (recordResult.outcome === "ACTIVE_ATTEMPT_EXISTS") {
+        const reloaded = await cancelSupersededAndReloadOrder(
+          deps,
+          currentOrder.id,
+          freshIntent.id,
+          recordResult.payment.id,
+        );
+        if (
+          reloaded &&
+          reloaded.orderStatus === "PENDING_PAYMENT" &&
+          reloaded.paymentStatus === "UNPAID"
+        ) {
+          currentOrder = reloaded;
+          continue;
+        }
+        if (
+          reloaded &&
+          (reloaded.orderStatus === "CONFIRMED" ||
+            reloaded.paymentStatus === "PAID")
+        ) {
+          throw paymentInProgressError(reloaded.orderNumber);
+        }
+        const latestQuote = await tryLoadFreshCheckoutQuote(
+          deps,
+          userId,
+          input,
+          emailVerified,
+        );
+        throw checkoutChangedError(latestQuote);
+      }
+      if (recordResult.outcome !== "RECORDED") {
+        await handleOrphanedIntentAndThrow(
+          deps,
+          userId,
+          input,
+          emailVerified,
+          freshIntent,
+          recordResult,
+        );
+      }
+      const freshPaymentRow = recordResult.payment;
+
+      const reuseResult = await deps.checkout.markOrderAndPaymentReused({
+        orderId: currentOrder.id,
+        paymentId: freshPaymentRow.id,
+        expiresAt: nextExpiresAt,
+        notes,
+        now,
+      });
+      if (reuseResult.outcome !== "REUSED") {
+        await handleNonReusedOutcome(
+          deps,
+          userId,
+          input,
+          emailVerified,
+          reuseResult,
+          { providerReference: freshIntent.id, paymentId: freshPaymentRow.id },
+        );
+      }
+
+      if (!freshIntent.clientSecret) {
+        throw paymentProviderHttpError();
+      }
+
+      deps.logger.info("checkout.order_reused_fresh_intent", {
+        orderNumber: currentOrder.orderNumber,
+        paymentIntentId: freshIntent.id,
+        attempt: nextAttempt,
+      });
+
+      return {
+        orderNumber: currentOrder.orderNumber,
+        clientSecret: freshIntent.clientSecret,
+        currency: currentOrder.currency,
+        subtotal: currentOrder.subtotalAmount,
+        shipping: currentOrder.shippingAmount,
+        total: currentOrder.totalAmount,
+        expiresAt: nextExpiresAt.toISOString(),
+      };
     }
-    const paymentRow = recordResult.payment;
 
     const reuseResult = await deps.checkout.markOrderAndPaymentReused({
-      orderId: order.id,
-      paymentId: paymentRow.id,
+      orderId: currentOrder.id,
+      paymentId: lastPayment.id,
       expiresAt: nextExpiresAt,
       notes,
       now,
@@ -261,7 +516,6 @@ async function reusePendingOrder(
         input,
         emailVerified,
         reuseResult,
-        { providerReference: intent.id, paymentId: paymentRow.id },
       );
     }
 
@@ -269,171 +523,29 @@ async function reusePendingOrder(
       throw paymentProviderHttpError();
     }
 
+    deps.logger.info("checkout.order_reused", {
+      orderNumber: currentOrder.orderNumber,
+      paymentIntentId: intent.id,
+    });
+
     return {
-      orderNumber: order.orderNumber,
+      orderNumber: currentOrder.orderNumber,
       clientSecret: intent.clientSecret,
-      currency: order.currency,
-      subtotal: order.subtotalAmount,
-      shipping: order.shippingAmount,
-      total: order.totalAmount,
+      currency: currentOrder.currency,
+      subtotal: currentOrder.subtotalAmount,
+      shipping: currentOrder.shippingAmount,
+      total: currentOrder.totalAmount,
       expiresAt: nextExpiresAt.toISOString(),
     };
   }
 
-  let intent: PaymentIntentSnapshot;
-  try {
-    intent = await deps.gateway.retrievePaymentIntent(
-      lastPayment.providerReference,
-    );
-  } catch {
-    throw paymentProviderHttpError();
-  }
-
-  if (intent.status === "processing" || intent.status === "succeeded") {
-    if (intent.status === "succeeded") {
-      await confirmPayment(deps, {
-        orderId: order.id,
-        providerReference: intent.id,
-        amountReceivedMinor: intent.amountReceived,
-        currency: intent.currency,
-        source: "reconcile",
-      }).catch(() => undefined);
-    }
-    throw paymentInProgressError(order.orderNumber);
-  }
-
-  if (toMinorUnits(order.totalAmount) !== expectedTotalMinor) {
-    throw checkoutChangedError(freshQuote);
-  }
-
-  if (intent.status === "canceled") {
-    await deps.checkout.markPaymentCancelled(lastPayment.id);
-
-    const currentBeforeCreate = await deps.checkout.findOrderById(order.id);
-    if (
-      !currentBeforeCreate ||
-      currentBeforeCreate.orderStatus === "CONFIRMED" ||
-      currentBeforeCreate.paymentStatus === "PAID"
-    ) {
-      if (currentBeforeCreate) {
-        throw paymentInProgressError(currentBeforeCreate.orderNumber);
-      }
-      const latestQuote = await tryLoadFreshCheckoutQuote(
-        deps,
-        userId,
-        input,
-        emailVerified,
-      );
-      throw checkoutChangedError(latestQuote);
-    }
-    if (
-      currentBeforeCreate.orderStatus !== "PENDING_PAYMENT" ||
-      currentBeforeCreate.paymentStatus !== "UNPAID"
-    ) {
-      const latestQuote = await tryLoadFreshCheckoutQuote(
-        deps,
-        userId,
-        input,
-        emailVerified,
-      );
-      throw checkoutChangedError(latestQuote);
-    }
-
-    const nextAttempt = currentBeforeCreate.payments.length + 1;
-    const { intent: freshIntent, recordResult } =
-      await createAndRecordIntentForOrder(
-        deps,
-        currentBeforeCreate,
-        receiptEmail,
-        nextAttempt,
-        false,
-      );
-    if (recordResult.outcome !== "RECORDED") {
-      await handleOrphanedIntentAndThrow(
-        deps,
-        userId,
-        input,
-        emailVerified,
-        freshIntent,
-        recordResult,
-      );
-    }
-    const freshPaymentRow = recordResult.payment;
-
-    const reuseResult = await deps.checkout.markOrderAndPaymentReused({
-      orderId: order.id,
-      paymentId: freshPaymentRow.id,
-      expiresAt: nextExpiresAt,
-      notes,
-      now,
-    });
-    if (reuseResult.outcome !== "REUSED") {
-      await handleNonReusedOutcome(
-        deps,
-        userId,
-        input,
-        emailVerified,
-        reuseResult,
-        { providerReference: freshIntent.id, paymentId: freshPaymentRow.id },
-      );
-    }
-
-    if (!freshIntent.clientSecret) {
-      throw paymentProviderHttpError();
-    }
-
-    deps.logger.info("checkout.order_reused_fresh_intent", {
-      orderNumber: order.orderNumber,
-      paymentIntentId: freshIntent.id,
-      attempt: nextAttempt,
-    });
-
-    return {
-      orderNumber: order.orderNumber,
-      clientSecret: freshIntent.clientSecret,
-      currency: order.currency,
-      subtotal: order.subtotalAmount,
-      shipping: order.shippingAmount,
-      total: order.totalAmount,
-      expiresAt: nextExpiresAt.toISOString(),
-    };
-  }
-
-  const reuseResult = await deps.checkout.markOrderAndPaymentReused({
-    orderId: order.id,
-    paymentId: lastPayment.id,
-    expiresAt: nextExpiresAt,
-    notes,
-    now,
-  });
-  if (reuseResult.outcome !== "REUSED") {
-    await handleNonReusedOutcome(
-      deps,
-      userId,
-      input,
-      emailVerified,
-      reuseResult,
-    );
-  }
-
-  if (!intent.clientSecret) {
-    throw paymentProviderHttpError();
-  }
-
-  deps.logger.info("checkout.order_reused", {
-    orderNumber: order.orderNumber,
-    paymentIntentId: intent.id,
-  });
-
-  return {
-    orderNumber: order.orderNumber,
-    clientSecret: intent.clientSecret,
-    currency: order.currency,
-    subtotal: order.subtotalAmount,
-    shipping: order.shippingAmount,
-    total: order.totalAmount,
-    expiresAt: nextExpiresAt.toISOString(),
-  };
+  const latestQuote = await tryLoadFreshCheckoutQuote(
+    deps,
+    userId,
+    input,
+    emailVerified,
+  );
+  throw checkoutChangedError(latestQuote);
 }
 
 /**
@@ -872,6 +984,45 @@ export async function createCheckoutOrder(
       1,
       true,
     );
+
+    if (recordResult.outcome === "ACTIVE_ATTEMPT_EXISTS") {
+      const reloaded = await cancelSupersededAndReloadOrder(
+        deps,
+        order.id,
+        intent.id,
+        recordResult.payment.id,
+      );
+      if (
+        reloaded &&
+        reloaded.orderStatus === "PENDING_PAYMENT" &&
+        reloaded.paymentStatus === "UNPAID"
+      ) {
+        return reusePendingOrder(
+          deps,
+          userId,
+          input,
+          user.emailVerified,
+          reloaded,
+          user.email,
+          expectedTotalMinor,
+          preBuilt.quote,
+        );
+      }
+      if (
+        reloaded &&
+        (reloaded.orderStatus === "CONFIRMED" ||
+          reloaded.paymentStatus === "PAID")
+      ) {
+        throw paymentInProgressError(reloaded.orderNumber);
+      }
+      const latestQuote = await tryLoadFreshCheckoutQuote(
+        deps,
+        userId,
+        input,
+        user.emailVerified,
+      );
+      throw checkoutChangedError(latestQuote);
+    }
 
     if (recordResult.outcome !== "RECORDED") {
       await handleOrphanedIntentAndThrow(

@@ -776,6 +776,69 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         locked.paymentStatus === "UNPAID";
 
       if (isPending) {
+        const existingActive = await tx.payment.findFirst({
+          where: {
+            orderId: input.orderId,
+            providerReference: { not: input.providerReference },
+            status: { not: "CANCELLED" },
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: {
+            providerReference: true,
+            status: true,
+          },
+        });
+
+        if (existingActive) {
+          await tx.$executeRaw`
+            INSERT INTO "payments" (
+              "id",
+              "order_id",
+              "gateway",
+              "provider_reference",
+              "amount",
+              "currency",
+              "status",
+              "created_at",
+              "updated_at"
+            )
+            VALUES (
+              ${randomUUID()},
+              ${input.orderId},
+              'STRIPE',
+              ${input.providerReference},
+              ${input.amount},
+              ${input.currency}::currency_code,
+              'CANCELLED',
+              ${input.now},
+              ${input.now}
+            )
+            ON CONFLICT ("provider_reference")
+            DO UPDATE SET
+              "status" = 'CANCELLED',
+              "updated_at" = ${input.now}
+            WHERE "payments"."status" IN ('PENDING', 'FAILED')
+          `;
+
+          const row = await tx.payment.findUniqueOrThrow({
+            where: { providerReference: input.providerReference },
+          });
+
+          if (existingActive.status === "SUCCEEDED") {
+            return {
+              outcome: "ALREADY_CONFIRMED",
+              orderNumber: locked.orderNumber,
+              payment: mapPayment(row),
+            };
+          }
+
+          return {
+            outcome: "ACTIVE_ATTEMPT_EXISTS",
+            payment: mapPayment(row),
+            activeProviderReference: existingActive.providerReference,
+          };
+        }
+
         await tx.$executeRaw`
           INSERT INTO "payments" (
             "id",
@@ -991,6 +1054,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     now: Date;
     skipLocked?: boolean;
     expectedProviderReference?: string;
+    onlyIfNoPaymentAttempts?: boolean;
   }): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
       const lockedRows = input.skipLocked
@@ -1026,16 +1090,28 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         return false;
       }
 
+      if (input.onlyIfNoPaymentAttempts) {
+        const attemptCount = await tx.payment.count({
+          where: { orderId: input.orderId },
+        });
+        if (attemptCount > 0) {
+          return false;
+        }
+      }
+
       if (input.expectedProviderReference) {
         const attempts = await tx.payment.findMany({
           where: { orderId: input.orderId },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-          select: { providerReference: true },
+          select: { providerReference: true, status: true },
         });
-        const latestAttempt = attempts.at(-1);
+        const latestActiveAttempt = [...attempts]
+          .reverse()
+          .find((attempt) => attempt.status !== "CANCELLED");
+        const activeAttempt = latestActiveAttempt ?? attempts.at(-1);
         if (
-          latestAttempt &&
-          latestAttempt.providerReference !== input.expectedProviderReference
+          activeAttempt &&
+          activeAttempt.providerReference !== input.expectedProviderReference
         ) {
           await tx.payment.updateMany({
             where: {

@@ -82,7 +82,11 @@ export async function getCheckoutOrderStatus(
         });
       }
     } else if (order.payments.length > 0 && deps.gateway.mode !== "disabled") {
-      const latestPayment = order.payments.at(-1);
+      const latestPayment =
+        [...order.payments]
+          .reverse()
+          .find((payment) => payment.status !== "CANCELLED") ??
+        order.payments.at(-1);
       if (!latestPayment) {
         return toOrderStatusDto(order);
       }

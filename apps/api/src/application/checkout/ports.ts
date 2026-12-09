@@ -216,6 +216,11 @@ export type CommitOrderTxResult =
 export type RecordPaymentAttemptIfPendingResult =
   | { outcome: "RECORDED"; payment: PaymentRecord }
   | {
+      outcome: "ACTIVE_ATTEMPT_EXISTS";
+      payment: PaymentRecord;
+      activeProviderReference: string;
+    }
+  | {
       outcome: "ALREADY_CONFIRMED";
       orderNumber: string;
       payment: PaymentRecord;
@@ -373,9 +378,13 @@ export interface CheckoutRepository {
    * lock so a concurrent hold renewal cannot be cancelled as expired.
    *
    * When `expectedProviderReference` is supplied, transitions the order only
-   * if that reference is still the latest attempt (no newer attempt exists);
-   * otherwise marks only that historical `Payment` row `CANCELLED` and returns
-   * `false`.
+   * if that reference is still the active attempt (no newer active attempt
+   * exists); otherwise marks only that historical `Payment` row `CANCELLED`
+   * and returns `false`.
+   *
+   * When `onlyIfNoPaymentAttempts` is true, transitions the order only if zero
+   * `Payment` rows exist for the order so a delayed initial creation failure
+   * never cancels an order concurrently recovered by another request.
    */
   cancelPendingOrderAndReleaseStock(input: {
     orderId: string;
@@ -383,6 +392,7 @@ export interface CheckoutRepository {
     now: Date;
     skipLocked?: boolean;
     expectedProviderReference?: string;
+    onlyIfNoPaymentAttempts?: boolean;
   }): Promise<boolean>;
 
   /**

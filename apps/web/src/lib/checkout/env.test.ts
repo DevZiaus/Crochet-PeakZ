@@ -24,6 +24,54 @@ describe("web Stripe runtime env helpers (AC-17)", () => {
         NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: "pk_test_12345",
       }),
     ).toBe("pk_test_12345");
+    expect(
+      readRuntimeStripePublishableKey({
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: "pk_live_12345",
+      }),
+    ).toBe("pk_live_12345");
+  });
+
+  it("rejects secret shaped and malformed publishable keys before rendering or starting in production", () => {
+    const rejectedValues = [
+      "sk_live_51SecretKeyValue12345",
+      "sk_test_51SecretKeyValue12345",
+      "rk_live_51RestrictedKey12345",
+      "whsec_1234567890abcdef",
+      "pk_test_",
+      "pk_live_",
+      "pk_test_...",
+      "pk_test_placeholder",
+      "pk_test_change_me",
+      "pk_test_123 456",
+      "not-a-stripe-key",
+    ];
+
+    for (const badKey of rejectedValues) {
+      expect(
+        readRuntimeStripePublishableKey({
+          NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: badKey,
+        }),
+      ).toBeNull();
+
+      let caught: Error | null = null;
+      try {
+        validateWebStripeEnvOnStartup(
+          {
+            NODE_ENV: "production",
+            NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: badKey,
+          },
+          "https://crochetpeakz.tech",
+        );
+      } catch (error) {
+        caught = error as Error;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught?.message).toMatch(/NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY/);
+      if (badKey !== "pk_test_" && badKey !== "pk_live_") {
+        expect(caught?.message).not.toContain(badKey);
+      }
+    }
   });
 
   it("downgrades stripe mode to disabled when the publishable key is missing", () => {

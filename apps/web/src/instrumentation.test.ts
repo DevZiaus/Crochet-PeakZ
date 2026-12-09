@@ -77,6 +77,37 @@ describe("register", () => {
     );
   });
 
+  it("rejects a secret shaped NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY in production without leaking the value", async () => {
+    // Built at runtime so the literal never trips secret scanning.
+    const secretShapedKey = ["sk", "live", "51DoNotExposeSecretKey123"].join(
+      "_",
+    );
+    process.env = {
+      ...originalEnv,
+      NODE_ENV: "production",
+      NEXT_RUNTIME: "nodejs",
+      API_INTERNAL_URL: "http://api.test/api",
+      PROXY_SHARED_SECRET: "test-secret-0123456789",
+      WEB_APP_URL: "https://shop.example.com",
+      NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: secretShapedKey,
+    };
+    delete process.env["NEXT_PHASE"];
+    delete process.env["STRIPE_TRANSPORT"];
+
+    const { register } = await import("./instrumentation");
+
+    let caught: Error | null = null;
+    try {
+      await register();
+    } catch (error) {
+      caught = error as Error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught?.message).toMatch(/NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY/);
+    expect(caught?.message).not.toContain(secretShapedKey);
+  });
+
   it("rejects STRIPE_TRANSPORT=fake when WEB_APP_URL uses https:// on node startup (spec 0009 AC-17)", async () => {
     process.env = {
       ...originalEnv,
