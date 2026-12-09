@@ -1,5 +1,6 @@
 import {
   computeDeferredProcessingExpiry,
+  resolveCancelReasonForStripeCanceled,
   toMinorUnits,
 } from "../../domain/checkout/index.js";
 import {
@@ -11,6 +12,7 @@ import type { OrderRecord, PaymentIntentSnapshot } from "./ports.js";
 /** Result of processing one expired `PENDING_PAYMENT` order candidate. */
 export type ExpireSingleOrderOutcome =
   | "EXPIRED"
+  | "CANCELLED"
   | "CONFIRMED"
   | "DEFERRED_PROCESSING"
   | "MISMATCH"
@@ -92,6 +94,7 @@ export async function expireSingleOrder(
   const latestActivePayment = [...order.payments]
     .reverse()
     .find((payment) => payment.status !== "CANCELLED");
+  let confirmedRemoteCanceled = false;
 
   if (latestActivePayment && deps.gateway.mode !== "disabled") {
     const intent = await deps.gateway.retrievePaymentIntent(
@@ -124,7 +127,9 @@ export async function expireSingleOrder(
         orderNumber: order.orderNumber,
         paymentIntentId: intent.id,
       });
-    } else if (intent.status !== "canceled") {
+    } else if (intent.status === "canceled") {
+      confirmedRemoteCanceled = true;
+    } else {
       // Re-verify freshness before cancelling at Stripe so a hold renewed
       // during retrievePaymentIntent is never cancelled out from under the customer.
       const freshBeforeCancel = await deps.checkout.findOrderById(order.id);
@@ -176,6 +181,8 @@ export async function expireSingleOrder(
           orderNumber: order.orderNumber,
           paymentIntentId: cancelledIntent.id,
         });
+      } else if (cancelledIntent.status === "canceled") {
+        confirmedRemoteCanceled = true;
       }
     }
   }
@@ -197,6 +204,75 @@ export async function expireSingleOrder(
       paymentIntentId: latestActivePayment?.providerReference ?? null,
     });
     return "EXPIRED";
+  }
+
+  // If Stripe confirmed the active PaymentIntent is canceled while a concurrent
+  // reuse renewed `expiresAt`, reconcile the order instead of leaving a live
+  // stock hold bound to an unusable PaymentIntent. The repository still guards
+  // on `expectedProviderReference` so a newer active attempt stays untouched.
+  if (confirmedRemoteCanceled && latestActivePayment) {
+    const refreshed = await deps.checkout.findOrderById(order.id);
+    if (refreshed && refreshed.orderStatus === "PENDING_PAYMENT") {
+      const refreshedLatestActive = [...refreshed.payments]
+        .reverse()
+        .find((payment) => payment.status !== "CANCELLED");
+      if (
+        refreshedLatestActive &&
+        refreshedLatestActive.providerReference !==
+          latestActivePayment.providerReference
+      ) {
+        return "SKIPPED";
+      }
+
+      const reconcileNow = deps.clock.now();
+      const reason = resolveCancelReasonForStripeCanceled(
+        refreshed.expiresAt,
+        reconcileNow,
+      );
+      const reconciled = await deps.checkout.cancelPendingOrderAndReleaseStock({
+        orderId: order.id,
+        reason,
+        now: reconcileNow,
+        skipLocked: false,
+        expectedProviderReference: latestActivePayment.providerReference,
+      });
+      if (reconciled) {
+        if (reason === "EXPIRED") {
+          deps.logger.info("checkout.order_expired", {
+            orderNumber: order.orderNumber,
+            paymentIntentId: latestActivePayment.providerReference,
+          });
+          return "EXPIRED";
+        }
+        deps.logger.info("checkout.order_cancelled_after_remote_cancel", {
+          orderNumber: order.orderNumber,
+          paymentIntentId: latestActivePayment.providerReference,
+          reason,
+        });
+        return "CANCELLED";
+      }
+
+      if (reason === "EXPIRED") {
+        // The hold was renewed while waiting for the row lock; fall back to
+        // `PAYMENT_FAILED` while still verifying `expectedProviderReference`.
+        const fallbackCancelled =
+          await deps.checkout.cancelPendingOrderAndReleaseStock({
+            orderId: order.id,
+            reason: "PAYMENT_FAILED",
+            now: deps.clock.now(),
+            skipLocked: false,
+            expectedProviderReference: latestActivePayment.providerReference,
+          });
+        if (fallbackCancelled) {
+          deps.logger.info("checkout.order_cancelled_after_remote_cancel", {
+            orderNumber: order.orderNumber,
+            paymentIntentId: latestActivePayment.providerReference,
+            reason: "PAYMENT_FAILED",
+          });
+          return "CANCELLED";
+        }
+      }
+    }
   }
 
   return "SKIPPED";

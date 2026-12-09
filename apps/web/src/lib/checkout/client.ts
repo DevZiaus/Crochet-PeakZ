@@ -200,4 +200,8 @@ export async function postFakeStripeEvent(
   if (!response.ok) {
     throw await parseError(response);
   }
+
+  // Consume the body so the browser completes the transfer cleanly and
+  // Playwright can read `eventId` from the finished response.
+  await response.text().catch(() => undefined);
 }

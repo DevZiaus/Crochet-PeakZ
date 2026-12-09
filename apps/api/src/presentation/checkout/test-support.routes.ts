@@ -101,7 +101,7 @@ export function createStripeTestSupportRouter(
           Buffer.from(signed.payload, "utf8"),
           signed.signature,
         );
-        res.status(200).json(result);
+        res.status(200).json({ ...result, eventId: signed.eventId });
       })().catch(next);
     },
   );

@@ -200,7 +200,23 @@ test.describe("checkout and Stripe payment end to end", () => {
 
     // 7. Simulate card decline via FakePaymentForm -> inline error, Pay re-enabled (AC-11).
     await page.getByLabel("Simulate card decline").check();
-    await page.getByRole("button", { name: /Pay ৳1,970/ }).click();
+    const [declineEventRes] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.url().endsWith("/api/checkout/test-events") &&
+          res.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: /Pay ৳1,970/ }).click(),
+    ]);
+    expect(declineEventRes.status()).toBe(200);
+    const declineEventBody = (await declineEventRes.json()) as {
+      received: boolean;
+      eventId?: string;
+    };
+    expect(declineEventBody.eventId).toMatch(/^evt_fake_/);
+    if (declineEventBody.eventId) {
+      authDb.trackWebhookEventId(declineEventBody.eventId);
+    }
     await expect(page.getByText("Your card was declined.")).toBeVisible();
     await expect(
       page.getByRole("button", { name: /Pay ৳1,970/ }),
@@ -213,7 +229,23 @@ test.describe("checkout and Stripe payment end to end", () => {
 
     // 9. Retry with Approve payment -> navigates to /checkout/complete?order=CP-... (AC-7, AC-11, AC-15).
     await page.getByLabel("Approve payment").check();
-    await page.getByRole("button", { name: /Pay ৳1,970/ }).click();
+    const [approveEventRes] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.url().endsWith("/api/checkout/test-events") &&
+          res.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: /Pay ৳1,970/ }).click(),
+    ]);
+    expect(approveEventRes.status()).toBe(200);
+    const approveEventBody = (await approveEventRes.json()) as {
+      received: boolean;
+      eventId?: string;
+    };
+    expect(approveEventBody.eventId).toMatch(/^evt_fake_/);
+    if (approveEventBody.eventId) {
+      authDb.trackWebhookEventId(approveEventBody.eventId);
+    }
 
     await expect(page).toHaveURL(
       /\/checkout\/complete\?order=CP-\d{6}-\d{4,}/,

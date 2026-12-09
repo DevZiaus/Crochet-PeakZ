@@ -255,7 +255,7 @@ async function reusePendingOrder(
         currentOrder,
         receiptEmail,
         1,
-        false,
+        true,
       );
       if (recordResult.outcome === "ACTIVE_ATTEMPT_EXISTS") {
         const reloaded = await cancelSupersededAndReloadOrder(
@@ -519,18 +519,71 @@ async function reusePendingOrder(
       );
     }
 
-    if (!intent.clientSecret) {
+    // Defense in depth: re-verify the PaymentIntent after renewing the hold so
+    // an in-flight expiry cancel or settlement never exposes a dead client secret.
+    let verifiedIntent: PaymentIntentSnapshot;
+    try {
+      verifiedIntent = await deps.gateway.retrievePaymentIntent(
+        lastPayment.providerReference,
+      );
+    } catch {
+      throw paymentProviderHttpError();
+    }
+
+    if (
+      verifiedIntent.status === "processing" ||
+      verifiedIntent.status === "succeeded"
+    ) {
+      if (verifiedIntent.status === "succeeded") {
+        await confirmPayment(deps, {
+          orderId: currentOrder.id,
+          providerReference: verifiedIntent.id,
+          amountReceivedMinor: verifiedIntent.amountReceived,
+          currency: verifiedIntent.currency,
+          source: "reconcile",
+        }).catch(() => undefined);
+      }
+      throw paymentInProgressError(currentOrder.orderNumber);
+    }
+
+    if (verifiedIntent.status === "canceled") {
+      const reloaded = await deps.checkout.findOrderById(currentOrder.id);
+      if (
+        reloaded &&
+        reloaded.orderStatus === "PENDING_PAYMENT" &&
+        reloaded.paymentStatus === "UNPAID"
+      ) {
+        currentOrder = reloaded;
+        continue;
+      }
+      if (
+        reloaded &&
+        (reloaded.orderStatus === "CONFIRMED" ||
+          reloaded.paymentStatus === "PAID")
+      ) {
+        throw paymentInProgressError(reloaded.orderNumber);
+      }
+      const latestQuote = await tryLoadFreshCheckoutQuote(
+        deps,
+        userId,
+        input,
+        emailVerified,
+      );
+      throw checkoutChangedError(latestQuote);
+    }
+
+    if (!verifiedIntent.clientSecret) {
       throw paymentProviderHttpError();
     }
 
     deps.logger.info("checkout.order_reused", {
       orderNumber: currentOrder.orderNumber,
-      paymentIntentId: intent.id,
+      paymentIntentId: verifiedIntent.id,
     });
 
     return {
       orderNumber: currentOrder.orderNumber,
-      clientSecret: intent.clientSecret,
+      clientSecret: verifiedIntent.clientSecret,
       currency: currentOrder.currency,
       subtotal: currentOrder.subtotalAmount,
       shipping: currentOrder.shippingAmount,

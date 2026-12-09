@@ -103,6 +103,7 @@ function utcTimestamp(value: Date): string {
 /** Owns one database connection and the accounts a test created. */
 export class AuthDatabase {
   private readonly createdUserIds: string[] = [];
+  private readonly trackedWebhookEventIds: string[] = [];
 
   private constructor(private readonly client: Client) {}
 
@@ -244,8 +245,26 @@ export class AuthDatabase {
     );
   }
 
-  /** Deletes every account this fixture created (plus orders, restoring stock) and closes the connection. */
+  /**
+   * Tracks a fake Stripe webhook event ID created during a browser test so
+   * {@link close} removes only that test's audit rows.
+   *
+   * @param eventId Stripe event identifier recorded in `webhook_events`.
+   */
+  trackWebhookEventId(eventId: string): void {
+    this.trackedWebhookEventIds.push(eventId);
+  }
+
+  /** Deletes every account this fixture created (plus orders, restoring stock, and tracked webhook events) and closes the connection. */
   async close(): Promise<void> {
+    if (this.trackedWebhookEventIds.length > 0) {
+      await this.client.query(
+        `DELETE FROM webhook_events
+         WHERE provider = 'STRIPE'
+           AND event_id = ANY($1::text[])`,
+        [this.trackedWebhookEventIds],
+      );
+    }
     if (this.createdUserIds.length > 0) {
       await this.client.query(
         `UPDATE product_variants pv

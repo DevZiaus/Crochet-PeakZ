@@ -2270,7 +2270,8 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
     );
     expect(dbAfterRetry.payments).toHaveLength(2);
     const freshPi = requireDefined(
-      dbAfterRetry.payments[1]?.providerReference,
+      dbAfterRetry.payments.find((p) => p.providerReference !== oldPi)
+        ?.providerReference,
       "fresh payment intent",
     );
 
@@ -2891,7 +2892,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
     expect(statusC1Dto.refundStatus).toBe("SUCCEEDED");
   });
 
-  it("does not cancel a freshly renewed hold during concurrent expiry sweep inspection or Stripe cancel (AC-10, AC-13)", async () => {
+  it("protects a renewed hold before cancel, reconciles a hold canceled in flight, and revalidates reuse before returning a client secret (AC-10, AC-13)", async () => {
     // --- Scenario A: order is renewed while expireSingleOrder is retrieving the PaymentIntent ---
     const buyerA = await createTestUser();
     const pieceA = await createTestProduct({
@@ -3036,23 +3037,263 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
 
     try {
       const outcomeB = await expireSingleOrder(sweepDeps, orderBDb.id);
-      expect(outcomeB).toBe("SKIPPED");
+      expect(outcomeB).toBe("CANCELLED");
     } finally {
       fakeGateway.setCancelInterceptor(null);
     }
 
+    expect(fakeGateway.getIntent(paymentB.providerReference)?.status).toBe(
+      "canceled",
+    );
     const afterB = requireDefined(
       await checkoutRepo.findOrderById(orderBDb.id),
       "order B after sweep",
     );
-    expect(afterB.orderStatus).toBe("PENDING_PAYMENT");
-    expect(afterB.cancelReason).toBeNull();
-    expect(afterB.expiresAt?.getTime()).toBeGreaterThan(sweepNow.getTime());
+    expect(afterB.orderStatus).toBe("CANCELLED");
+    expect(afterB.cancelReason).toBe("PAYMENT_FAILED");
+    expect(afterB.payments[0]?.status).toBe("CANCELLED");
     const stockB = await database.client.productVariant.findUnique({
       where: { id: pieceB.variantId },
       select: { stockQuantity: true },
     });
-    expect(stockB?.stockQuantity).toBe(0);
+    expect(stockB?.stockQuantity).toBe(1);
+
+    // Buyer B can immediately retry and complete payment with a live PaymentIntent
+    const retryBRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerB.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(retryBRes.status).toBe(200);
+    const retryB = (
+      (await retryBRes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    expect(retryB.orderNumber).not.toBe(createdB.orderNumber);
+    const retryBDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(retryB.orderNumber),
+      "retried order B",
+    );
+    const retryBPi = requireDefined(
+      retryBDb.payments[0]?.providerReference,
+      "retried payment B",
+    );
+    expect(fakeGateway.getIntent(retryBPi)?.status).toBe(
+      "requires_payment_method",
+    );
+    const successB = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: retryBPi,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(successB.status).toBe(200);
+    const confirmedB = await checkoutRepo.findOrderById(retryBDb.id);
+    expect(confirmedB?.orderStatus).toBe("CONFIRMED");
+    expect(confirmedB?.paymentStatus).toBe("PAID");
+
+    // --- Scenario C: PaymentIntent cancels at Stripe between reuse's initial retrieve and post-renewal check ---
+    const buyerC = await createTestUser();
+    const pieceC = await createTestProduct({
+      title: "Canceled During Reuse Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerC.user.id, [
+      { productId: pieceC.id, variantId: pieceC.variantId, quantity: 1 },
+    ]);
+
+    const resC = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerC.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resC.status).toBe(200);
+    const createdC = (
+      (await resC.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderCDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(createdC.orderNumber),
+      "order C",
+    );
+    const paymentC = requireDefined(orderCDb.payments[0], "payment C");
+
+    let scenarioCRetrieves = 0;
+    fakeGateway.setRetrieveInterceptor(async (ref, defaultRetrieve) => {
+      const snapshot = await defaultRetrieve();
+      if (ref === paymentC.providerReference) {
+        scenarioCRetrieves += 1;
+        if (scenarioCRetrieves === 1) {
+          // Simulate an in-flight expiry sweep cancelling the PI at Stripe
+          // right after reuse's initial retrieve saw requires_payment_method.
+          fakeGateway.setIntentState(paymentC.providerReference, {
+            status: "canceled",
+          });
+        }
+      }
+      return snapshot;
+    });
+
+    let retryCRes: Response;
+    try {
+      retryCRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+        method: "POST",
+        headers: authHeaders(buyerC.accessToken),
+        body: JSON.stringify({
+          currency: "BDT",
+          shippingAddress: VALID_BD_ADDRESS,
+          expectedTotal: 1670,
+        }),
+      });
+    } finally {
+      fakeGateway.setRetrieveInterceptor(null);
+    }
+
+    expect(retryCRes.status).toBe(200);
+    const retryC = (
+      (await retryCRes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    expect(retryC.orderNumber).toBe(createdC.orderNumber);
+    expect(retryC.clientSecret).not.toBe(createdC.clientSecret);
+
+    const afterC = requireDefined(
+      await checkoutRepo.findOrderById(orderCDb.id),
+      "order C after reuse revalidation",
+    );
+    const oldAttemptC = afterC.payments.find(
+      (p) => p.providerReference === paymentC.providerReference,
+    );
+    const freshAttemptC = afterC.payments.find(
+      (p) => p.providerReference !== paymentC.providerReference,
+    );
+    expect(oldAttemptC?.status).toBe("CANCELLED");
+    expect(freshAttemptC?.status).toBe("PENDING");
+    const freshPiC = requireDefined(
+      freshAttemptC?.providerReference,
+      "fresh payment C",
+    );
+    expect(fakeGateway.getIntent(freshPiC)?.status).toBe(
+      "requires_payment_method",
+    );
+
+    const successC = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: freshPiC,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(successC.status).toBe(200);
+    const confirmedC = await checkoutRepo.findOrderById(orderCDb.id);
+    expect(confirmedC?.orderStatus).toBe("CONFIRMED");
+    expect(confirmedC?.paymentStatus).toBe("PAID");
+
+    // --- Scenario D: a newer active attempt is attached while expireSingleOrder cancels the older PaymentIntent ---
+    const buyerD = await createTestUser();
+    const pieceD = await createTestProduct({
+      title: "Superseded During Cancel Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerD.user.id, [
+      { productId: pieceD.id, variantId: pieceD.variantId, quantity: 1 },
+    ]);
+
+    const resD = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerD.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resD.status).toBe(200);
+    const createdD = (
+      (await resD.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderDDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(createdD.orderNumber),
+      "order D",
+    );
+    const paymentD1 = requireDefined(orderDDb.payments[0], "payment D1");
+
+    await database.client.order.update({
+      where: { id: orderDDb.id },
+      data: { expiresAt: new Date("2026-12-07T10:30:00.000Z") },
+    });
+
+    let freshPiD2 = "";
+    fakeGateway.setCancelInterceptor(async (ref, defaultCancel) => {
+      const canceledSnapshot = await defaultCancel();
+      if (ref === paymentD1.providerReference) {
+        const retryDRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+          method: "POST",
+          headers: authHeaders(buyerD.accessToken),
+          body: JSON.stringify({
+            currency: "BDT",
+            shippingAddress: VALID_BD_ADDRESS,
+            expectedTotal: 1670,
+          }),
+        });
+        expect(retryDRes.status).toBe(200);
+        const reloadedD = requireDefined(
+          await checkoutRepo.findOrderById(orderDDb.id),
+          "order D after concurrent fresh attempt",
+        );
+        freshPiD2 = requireDefined(
+          reloadedD.payments.find(
+            (p) => p.providerReference !== paymentD1.providerReference,
+          )?.providerReference,
+          "fresh payment D2",
+        );
+      }
+      return canceledSnapshot;
+    });
+
+    try {
+      const outcomeD = await expireSingleOrder(sweepDeps, orderDDb.id);
+      expect(outcomeD).toBe("SKIPPED");
+    } finally {
+      fakeGateway.setCancelInterceptor(null);
+    }
+
+    const afterD = requireDefined(
+      await checkoutRepo.findOrderById(orderDDb.id),
+      "order D after sweep",
+    );
+    expect(afterD.orderStatus).toBe("PENDING_PAYMENT");
+    expect(afterD.cancelReason).toBeNull();
+    expect(
+      afterD.payments.find(
+        (p) => p.providerReference === paymentD1.providerReference,
+      )?.status,
+    ).toBe("CANCELLED");
+    expect(
+      afterD.payments.find((p) => p.providerReference === freshPiD2)?.status,
+    ).toBe("PENDING");
+    const stockD = await database.client.productVariant.findUnique({
+      where: { id: pieceD.variantId },
+      select: { stockQuantity: true },
+    });
+    expect(stockD?.stockQuantity).toBe(0);
+
+    const successD = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: freshPiD2,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(successD.status).toBe(200);
+    const confirmedD = await checkoutRepo.findOrderById(orderDDb.id);
+    expect(confirmedD?.orderStatus).toBe("CONFIRMED");
+    expect(confirmedD?.paymentStatus).toBe("PAID");
   });
 
   it("records a fresh same second decline after a millisecond retry while still ignoring older declines (AC-11, AC-12)", async () => {
@@ -3507,8 +3748,16 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       "order after concurrent canceled-intent retries",
     );
     expect(updatedDb.payments).toHaveLength(2);
-    expect(updatedDb.payments[0]?.status).toBe("CANCELLED");
-    expect(updatedDb.payments[1]?.status).toBe("PENDING");
+    const canceledAttempt = requireDefined(
+      updatedDb.payments.find((p) => p.providerReference === canceledPi),
+      "canceled attempt 1 row",
+    );
+    const activeAttempt = requireDefined(
+      updatedDb.payments.find((p) => p.providerReference !== canceledPi),
+      "fresh attempt 2 row",
+    );
+    expect(canceledAttempt.status).toBe("CANCELLED");
+    expect(activeAttempt.status).toBe("PENDING");
 
     const orderCreateKeys = fakeGateway
       .getCreateHistory()
@@ -3520,10 +3769,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
     ]);
 
     // Defense in depth: repository refuses to record a second distinct active attempt
-    const activePi = requireDefined(
-      updatedDb.payments[1]?.providerReference,
-      "active attempt 2 reference",
-    );
+    const activePi = activeAttempt.providerReference;
     const conflictingRecord =
       await checkoutRepo.recordPaymentAttemptIfOrderPending({
         orderId: initialDb.id,
@@ -3624,5 +3870,154 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
     expect(confirmed?.orderStatus).toBe("CONFIRMED");
     expect(confirmed?.paymentStatus).toBe("PAID");
     expect(fakeGateway.getRefunds()).toHaveLength(0);
+  });
+
+  it("cancels a zero-payment order and releases stock on amount_too_small during crash recovery without canceling a concurrently recovered order (AC-8, AC-10)", async () => {
+    // Part 1: zero-payment crash recovery hitting amount_too_small cancels with PAYMENT_FAILED and releases stock
+    const buyerA = await createTestUser();
+    const ooakA = await createTestProduct({
+      title: "Zero Payment Recovery Amount Too Small Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerA.user.id, [
+      { productId: ooakA.id, variantId: ooakA.variantId, quantity: 1 },
+    ]);
+
+    const initA = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerA.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(initA.status).toBe(200);
+    const createdA = (
+      (await initA.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderADb = requireDefined(
+      await checkoutRepo.findOrderByNumber(createdA.orderNumber),
+      "order A for zero payment recovery",
+    );
+    await database.client.payment.deleteMany({
+      where: { orderId: orderADb.id },
+    });
+
+    fakeGateway.setNextCreateError(
+      new PaymentAmountTooSmallError("Amount must be at least $0.50."),
+    );
+    const failedRecoveryRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerA.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(failedRecoveryRes.status).toBe(422);
+    expect(((await failedRecoveryRes.json()) as ErrorEnvelope).error.code).toBe(
+      "AMOUNT_TOO_SMALL",
+    );
+
+    const afterFailedRecovery = requireDefined(
+      await checkoutRepo.findOrderById(orderADb.id),
+      "order A after amount_too_small recovery",
+    );
+    expect(afterFailedRecovery.orderStatus).toBe("CANCELLED");
+    expect(afterFailedRecovery.cancelReason).toBe("PAYMENT_FAILED");
+    expect(
+      (
+        await database.client.productVariant.findUniqueOrThrow({
+          where: { id: ooakA.variantId },
+        })
+      ).stockQuantity,
+    ).toBe(1);
+
+    // Part 2: concurrent recovery attaches attempt 1 before another recovery request throws amount_too_small
+    const buyerB = await createTestUser();
+    const ooakB = await createTestProduct({
+      title: "Zero Payment Concurrent Recovery Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerB.user.id, [
+      { productId: ooakB.id, variantId: ooakB.variantId, quantity: 1 },
+    ]);
+
+    const initB = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerB.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(initB.status).toBe(200);
+    const createdB = (
+      (await initB.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderBDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(createdB.orderNumber),
+      "order B for concurrent zero payment recovery",
+    );
+    await database.client.payment.deleteMany({
+      where: { orderId: orderBDb.id },
+    });
+
+    let concurrentRes: Response | null = null;
+    fakeGateway.setCreateInterceptor(async (_input, _defaultCreate) => {
+      fakeGateway.setCreateInterceptor(null);
+      concurrentRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+        method: "POST",
+        headers: authHeaders(buyerB.accessToken),
+        body: JSON.stringify({
+          currency: "BDT",
+          shippingAddress: VALID_BD_ADDRESS,
+          expectedTotal: 1670,
+        }),
+      });
+      throw new PaymentAmountTooSmallError(
+        "Simulated delayed amount_too_small",
+      );
+    });
+
+    const failingRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerB.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(failingRes.status).toBe(422);
+    expect(((await failingRes.json()) as ErrorEnvelope).error.code).toBe(
+      "AMOUNT_TOO_SMALL",
+    );
+
+    const winnerRes = requireDefined(
+      concurrentRes as Response | null,
+      "concurrent zero payment winner response",
+    );
+    expect(winnerRes.status).toBe(200);
+    const afterConcurrent = requireDefined(
+      await checkoutRepo.findOrderById(orderBDb.id),
+      "order B after concurrent zero payment recovery",
+    );
+    expect(afterConcurrent.orderStatus).toBe("PENDING_PAYMENT");
+    expect(afterConcurrent.cancelReason).toBeNull();
+    expect(afterConcurrent.payments).toHaveLength(1);
+    expect(afterConcurrent.payments[0]?.status).toBe("PENDING");
+    expect(
+      (
+        await database.client.productVariant.findUniqueOrThrow({
+          where: { id: ooakB.variantId },
+        })
+      ).stockQuantity,
+    ).toBe(0);
   });
 });
