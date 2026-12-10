@@ -62,8 +62,11 @@ export interface CreatePaymentIntentInput {
 export interface RefundSnapshot {
   id: string;
   paymentIntentId: string | null;
+  amount: number | null;
+  currency: string | null;
   status: CheckoutGatewayRefundStatus;
   failureReason: string | null;
+  metadata: Record<string, string>;
 }
 
 /** Verified inbound webhook event decoded by the payment gateway adapter. */
@@ -90,6 +93,7 @@ export interface PaymentGateway {
   refundPaymentIntent(
     providerReference: string,
     idempotencyKey: string,
+    metadata?: Record<string, string>,
   ): Promise<RefundSnapshot>;
   retrieveRefund(refundId: string): Promise<RefundSnapshot>;
   verifyWebhookEvent(
@@ -400,6 +404,12 @@ export interface CheckoutRepository {
    * mismatch into `CANCELLED` (`PAYMENT_MISMATCH`, `paymentStatus = FAILED`),
    * records `failureCode = "PAYMENT_MISMATCH"` on the payment row, and
    * releases held stock in sorted `variantId` order.
+   *
+   * Under the order row lock, requires `expiresAt <= now` and requires
+   * `providerReference` to still be the active attempt. When superseded by a
+   * newer active attempt, records `PAYMENT_MISMATCH` only on that historical
+   * payment audit row and returns `false` without cancelling the order or
+   * releasing stock.
    */
   cancelPendingOrderForPaymentMismatch(input: {
     orderId: string;
@@ -439,9 +449,11 @@ export interface CheckoutRepository {
 
   /**
    * Atomically persists a late success refund's ID and status on the matching
-   * `Payment` row under the order row lock, updating `Order.paymentStatus` to
-   * `REFUNDED` only when `refundStatus === "SUCCEEDED"` (and reverting
-   * `REFUNDED` to `UNPAID` if an asynchronous failure supersedes it).
+   * `SUCCEEDED` `Payment` row under the order row lock, updating
+   * `Order.paymentStatus` to `REFUNDED` only when `refundStatus === "SUCCEEDED"`
+   * (and reverting `REFUNDED` to `UNPAID` if an asynchronous failure supersedes
+   * it). Ignores non-`CANCELLED` or `PAID` orders and never overwrites a
+   * different already-tracked `refundId`.
    */
   recordLateSuccessRefundState(input: {
     orderId: string;

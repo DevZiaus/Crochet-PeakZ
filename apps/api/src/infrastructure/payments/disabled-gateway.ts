@@ -38,6 +38,7 @@ export class DisabledPaymentGateway implements PaymentGateway {
   refundPaymentIntent(
     _providerReference: string,
     _idempotencyKey: string,
+    _metadata?: Record<string, string>,
   ): Promise<RefundSnapshot> {
     return Promise.reject(new PaymentProviderError("Payments are not set up."));
   }

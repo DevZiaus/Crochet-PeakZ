@@ -4020,4 +4020,877 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       ).stockQuantity,
     ).toBe(0);
   });
+
+  it("does not cancel a renewed hold or newer active attempt when expiry observes a mismatched prior PaymentIntent (AC-9, AC-11)", async () => {
+    const silentLogger = {
+      info: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+    };
+
+    // Part A: hold renewed during retrievePaymentIntent must not be cancelled as PAYMENT_MISMATCH
+    const buyerA = await createTestUser();
+    const pieceA = await createTestProduct({
+      title: "Mismatch Race Renewed Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerA.user.id, [
+      { productId: pieceA.id, variantId: pieceA.variantId, quantity: 1 },
+    ]);
+
+    const resA = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerA.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resA.status).toBe(200);
+    const createdA = (
+      (await resA.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderADb = requireDefined(
+      await checkoutRepo.findOrderByNumber(createdA.orderNumber),
+      "order A for mismatch renewal race",
+    );
+    const paymentA1 = requireDefined(
+      orderADb.payments[0],
+      "payment A1 for mismatch renewal race",
+    );
+
+    fakeGateway.setIntentState(paymentA1.providerReference, {
+      status: "succeeded",
+      amountReceived: 50000,
+    });
+
+    let currentNow = new Date("2026-12-01T10:35:00.000Z");
+    const sweepDeps = {
+      checkout: checkoutRepo,
+      gateway: fakeGateway,
+      clock: { now: () => currentNow },
+      logger: silentLogger,
+    };
+
+    fakeGateway.setRetrieveInterceptor(async (piId, defaultRetrieve) => {
+      if (piId === paymentA1.providerReference) {
+        fakeGateway.setRetrieveInterceptor(null);
+        const reuseResult = await checkoutRepo.markOrderAndPaymentReused({
+          orderId: orderADb.id,
+          paymentId: paymentA1.id,
+          expiresAt: new Date("2026-12-01T11:05:00.000Z"),
+          notes: null,
+          now: currentNow,
+        });
+        expect(reuseResult.outcome).toBe("REUSED");
+      }
+      return defaultRetrieve();
+    });
+
+    const outcomeA = await expireSingleOrder(sweepDeps, orderADb.id);
+    expect(outcomeA).toBe("SKIPPED");
+
+    const afterA = requireDefined(
+      await checkoutRepo.findOrderById(orderADb.id),
+      "order A after mismatch renewal race",
+    );
+    expect(afterA.orderStatus).toBe("PENDING_PAYMENT");
+    expect(afterA.paymentStatus).toBe("UNPAID");
+    expect(afterA.cancelReason).toBeNull();
+    expect(
+      (
+        await database.client.productVariant.findUniqueOrThrow({
+          where: { id: pieceA.variantId },
+        })
+      ).stockQuantity,
+    ).toBe(0);
+
+    // Part B: newer active attempt attached during retrievePaymentIntent must stay live and confirmable
+    const buyerB = await createTestUser();
+    const pieceB = await createTestProduct({
+      title: "Mismatch Race Newer Attempt Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerB.user.id, [
+      { productId: pieceB.id, variantId: pieceB.variantId, quantity: 1 },
+    ]);
+
+    currentNow = new Date("2026-12-01T10:00:00.000Z");
+    const resB = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerB.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resB.status).toBe(200);
+    const createdB = (
+      (await resB.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderBDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(createdB.orderNumber),
+      "order B for mismatch newer attempt race",
+    );
+    const paymentB1 = requireDefined(
+      orderBDb.payments[0],
+      "payment B1 for mismatch newer attempt race",
+    );
+
+    fakeGateway.setIntentState(paymentB1.providerReference, {
+      status: "succeeded",
+      amountReceived: 50000,
+    });
+
+    currentNow = new Date("2026-12-01T10:35:00.000Z");
+    let newerPiId = "";
+
+    fakeGateway.setRetrieveInterceptor(async (piId, defaultRetrieve) => {
+      if (piId === paymentB1.providerReference) {
+        fakeGateway.setRetrieveInterceptor(null);
+        await checkoutRepo.markPaymentCancelled(paymentB1.id);
+        const newerIntent = await fakeGateway.createPaymentIntent({
+          amountMinor: 167000,
+          currency: "BDT",
+          paymentMethodTypes: ["card"],
+          receiptEmail: buyerB.user.email,
+          metadata: {
+            orderId: orderBDb.id,
+            orderNumber: orderBDb.orderNumber,
+            userId: buyerB.user.id,
+          },
+          idempotencyKey: `order:${orderBDb.id}:pi:2`,
+        });
+        newerPiId = newerIntent.id;
+        const recorded = await checkoutRepo.recordPaymentAttemptIfOrderPending({
+          orderId: orderBDb.id,
+          providerReference: newerIntent.id,
+          amount: 1670,
+          currency: "BDT",
+          now: new Date(currentNow.getTime() + 1_000),
+        });
+        expect(recorded.outcome).toBe("RECORDED");
+      }
+      return defaultRetrieve();
+    });
+
+    const outcomeB = await expireSingleOrder(sweepDeps, orderBDb.id);
+    expect(outcomeB).toBe("SKIPPED");
+    expect(newerPiId).not.toBe("");
+
+    const afterB = requireDefined(
+      await checkoutRepo.findOrderById(orderBDb.id),
+      "order B after mismatch newer attempt race",
+    );
+    expect(afterB.orderStatus).toBe("PENDING_PAYMENT");
+    expect(afterB.paymentStatus).toBe("UNPAID");
+    expect(afterB.cancelReason).toBeNull();
+    const oldAttemptB = requireDefined(
+      afterB.payments.find(
+        (payment) => payment.providerReference === paymentB1.providerReference,
+      ),
+      "historical mismatched attempt B1",
+    );
+    expect(oldAttemptB.status).toBe("CANCELLED");
+    expect(oldAttemptB.failureCode).toBe("PAYMENT_MISMATCH");
+    const newAttemptB = requireDefined(
+      afterB.payments.find(
+        (payment) => payment.providerReference === newerPiId,
+      ),
+      "newer active attempt B2",
+    );
+    expect(newAttemptB.status).toBe("PENDING");
+    expect(
+      (
+        await database.client.productVariant.findUniqueOrThrow({
+          where: { id: pieceB.variantId },
+        })
+      ).stockQuantity,
+    ).toBe(0);
+
+    // Valid payment on the newer active attempt must still confirm the order
+    const confirmNewer = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: newerPiId,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(confirmNewer.status).toBe(200);
+    const confirmedB = requireDefined(
+      await checkoutRepo.findOrderById(orderBDb.id),
+      "order B after confirming newer attempt",
+    );
+    expect(confirmedB.orderStatus).toBe("CONFIRMED");
+    expect(confirmedB.paymentStatus).toBe("PAID");
+    expect(confirmedB.transactionId).toBe(newerPiId);
+  });
+
+  it("ignores partial, currency mismatched, and unknown refunds sharing a known PaymentIntent (AC-14)", async () => {
+    const postSignedRefundWebhook = async (
+      options: Parameters<
+        FakeStripeGateway["buildSignedRefundWebhookPayload"]
+      >[0],
+    ): Promise<{ status: number; eventId: string }> => {
+      const built = fakeGateway.buildSignedRefundWebhookPayload(options);
+      createdWebhookEventIds.push(built.eventId);
+      const res = await fetch(`${baseUrl}/api/webhooks/stripe`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "stripe-signature": built.signature,
+        },
+        body: built.payload,
+      });
+      return { status: res.status, eventId: built.eventId };
+    };
+
+    // Scenario A: cancelled order with tracked pending automatic refund ignores unknown refund ID sharing its PaymentIntent
+    const buyerA = await createTestUser();
+    const pieceA = await createTestProduct({
+      title: "Refund Guard Tracked Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerA.user.id, [
+      { productId: pieceA.id, variantId: pieceA.variantId, quantity: 1 },
+    ]);
+
+    const resA1 = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerA.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resA1.status).toBe(200);
+    const orderA1 = (
+      (await resA1.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderA1Db = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderA1.orderNumber),
+      "order A1 for refund guard",
+    );
+    const piA1 = requireDefined(
+      orderA1Db.payments[0]?.providerReference,
+      "pi A1 for refund guard",
+    );
+
+    const resA2 = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerA.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: {
+          ...VALID_BD_ADDRESS,
+          streetAddress: "House 44, Road 10, Banani",
+        },
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resA2.status).toBe(200);
+
+    fakeGateway.setNextRefundOutcome({ status: "pending" });
+    const lateA1 = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: piA1,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(lateA1.status).toBe(200);
+
+    const pendingA1 = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderA1.orderNumber),
+      "pending refund A1",
+    );
+    const trackedRefundId = requireDefined(
+      pendingA1.payments[0]?.refundId,
+      "tracked refund id A1",
+    );
+
+    // Attack A1: partial succeeded refund with an unknown refund ID sharing piA1 must be ignored
+    const partialUnknownHook = await postSignedRefundWebhook({
+      type: "refund.updated",
+      refundId: "re_partial_manual_1",
+      providerReference: piA1,
+      amount: 50000,
+      currency: "bdt",
+      status: "succeeded",
+    });
+    expect(partialUnknownHook.status).toBe(200);
+    const partialUnknownEvt =
+      await database.client.webhookEvent.findUniqueOrThrow({
+        where: {
+          provider_eventId: {
+            provider: "STRIPE",
+            eventId: partialUnknownHook.eventId,
+          },
+        },
+      });
+    expect(partialUnknownEvt.processedAt).not.toBeNull();
+
+    const afterPartialUnknownA1 = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderA1.orderNumber),
+      "order A1 after partial unknown refund webhook",
+    );
+    expect(afterPartialUnknownA1.paymentStatus).toBe("UNPAID");
+    expect(afterPartialUnknownA1.payments[0]?.refundId).toBe(trackedRefundId);
+    expect(afterPartialUnknownA1.payments[0]?.refundStatus).toBe("PENDING");
+
+    // Attack A2: unknown FULL succeeded refund sharing piA1 must NOT overwrite refundId or mark order REFUNDED
+    const unknownFullHook = await postSignedRefundWebhook({
+      type: "refund.updated",
+      refundId: "re_unknown_manual_full_1",
+      providerReference: piA1,
+      amount: 167000,
+      currency: "bdt",
+      status: "succeeded",
+    });
+    expect(unknownFullHook.status).toBe(200);
+
+    const afterUnknownFullA1 = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderA1.orderNumber),
+      "order A1 after unknown full refund webhook",
+    );
+    expect(afterUnknownFullA1.paymentStatus).toBe("UNPAID");
+    expect(afterUnknownFullA1.payments[0]?.refundId).toBe(trackedRefundId);
+    expect(afterUnknownFullA1.payments[0]?.refundStatus).toBe("PENDING");
+
+    // Attack A3: partial succeeded refund on the tracked refund ID itself must NOT mark order REFUNDED
+    const partialTrackedHook = await postSignedRefundWebhook({
+      type: "refund.updated",
+      refundId: trackedRefundId,
+      providerReference: piA1,
+      amount: 50000,
+      currency: "bdt",
+      status: "succeeded",
+    });
+    expect(partialTrackedHook.status).toBe(200);
+    const afterPartialTrackedA1 = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderA1.orderNumber),
+      "order A1 after partial tracked refund webhook",
+    );
+    expect(afterPartialTrackedA1.paymentStatus).toBe("UNPAID");
+    expect(afterPartialTrackedA1.payments[0]?.refundStatus).toBe("PENDING");
+
+    // Attack A4: wrong currency on the tracked refund ID must NOT mark order REFUNDED
+    const wrongCurrencyHook = await postSignedRefundWebhook({
+      type: "refund.updated",
+      refundId: trackedRefundId,
+      providerReference: piA1,
+      amount: 167000,
+      currency: "usd",
+      status: "succeeded",
+    });
+    expect(wrongCurrencyHook.status).toBe(200);
+    const afterWrongCurrencyA1 = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderA1.orderNumber),
+      "order A1 after wrong currency refund webhook",
+    );
+    expect(afterWrongCurrencyA1.paymentStatus).toBe("UNPAID");
+    expect(afterWrongCurrencyA1.payments[0]?.refundStatus).toBe("PENDING");
+
+    // Legitimate full BDT update for the tracked automatic refund now succeeds cleanly
+    const legitRefundHook = await postSignedRefundWebhook({
+      type: "refund.updated",
+      refundId: trackedRefundId,
+      providerReference: piA1,
+      amount: 167000,
+      currency: "bdt",
+      status: "succeeded",
+    });
+    expect(legitRefundHook.status).toBe(200);
+    const afterLegitA1 = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderA1.orderNumber),
+      "order A1 after legitimate tracked refund webhook",
+    );
+    expect(afterLegitA1.paymentStatus).toBe("REFUNDED");
+    expect(afterLegitA1.payments[0]?.refundId).toBe(trackedRefundId);
+    expect(afterLegitA1.payments[0]?.refundStatus).toBe("SUCCEEDED");
+
+    // Scenario B: cancelled UNPAID order with no tracked refund ignores an unknown refund sharing its PaymentIntent
+    const buyerB = await createTestUser();
+    const pieceB = await createTestProduct({
+      title: "Refund Guard Untracked Cancelled Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerB.user.id, [
+      { productId: pieceB.id, variantId: pieceB.variantId, quantity: 1 },
+    ]);
+
+    const resB1 = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerB.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resB1.status).toBe(200);
+    const orderB1 = (
+      (await resB1.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderB1Db = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderB1.orderNumber),
+      "order B1 for untracked refund guard",
+    );
+    const piB1 = requireDefined(
+      orderB1Db.payments[0]?.providerReference,
+      "pi B1 for untracked refund guard",
+    );
+
+    const resB2 = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerB.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: {
+          ...VALID_BD_ADDRESS,
+          streetAddress: "House 55, Road 11, Mirpur",
+        },
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resB2.status).toBe(200);
+
+    const untrackedCancelledHook = await postSignedRefundWebhook({
+      type: "refund.updated",
+      refundId: "re_untracked_manual_b",
+      providerReference: piB1,
+      amount: 167000,
+      currency: "bdt",
+      status: "succeeded",
+    });
+    expect(untrackedCancelledHook.status).toBe(200);
+    const afterUntrackedB1 = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderB1.orderNumber),
+      "order B1 after untracked refund webhook",
+    );
+    expect(afterUntrackedB1.orderStatus).toBe("CANCELLED");
+    expect(afterUntrackedB1.paymentStatus).toBe("UNPAID");
+    expect(afterUntrackedB1.payments[0]?.refundId).toBeNull();
+    expect(afterUntrackedB1.payments[0]?.refundStatus).toBeNull();
+
+    // Scenario C: CONFIRMED PAID order ignores an out of band manual partial refund sharing its PaymentIntent
+    const buyerC = await createTestUser();
+    const pieceC = await createTestProduct({
+      title: "Refund Guard Confirmed Paid Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerC.user.id, [
+      { productId: pieceC.id, variantId: pieceC.variantId, quantity: 1 },
+    ]);
+
+    const resC = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerC.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resC.status).toBe(200);
+    const orderC = (
+      (await resC.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderCDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderC.orderNumber),
+      "order C for paid manual refund guard",
+    );
+    const piC = requireDefined(
+      orderCDb.payments[0]?.providerReference,
+      "pi C for paid manual refund guard",
+    );
+
+    const paidC = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: piC,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(paidC.status).toBe(200);
+
+    const manualPartialPaidHook = await postSignedRefundWebhook({
+      type: "refund.updated",
+      refundId: "re_manual_paid_partial_c",
+      providerReference: piC,
+      amount: 50000,
+      currency: "bdt",
+      status: "succeeded",
+    });
+    expect(manualPartialPaidHook.status).toBe(200);
+    const afterManualC = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderC.orderNumber),
+      "order C after manual partial refund webhook",
+    );
+    expect(afterManualC.orderStatus).toBe("CONFIRMED");
+    expect(afterManualC.paymentStatus).toBe("PAID");
+    expect(afterManualC.payments[0]?.refundId).toBeNull();
+    expect(afterManualC.payments[0]?.refundStatus).toBeNull();
+
+    // Scenario D: legitimate automatic late success refund racing refund.updated ahead of confirmPayment DB persistence
+    const buyerD = await createTestUser();
+    const pieceD = await createTestProduct({
+      title: "Refund Guard Early Auto Webhook Bear",
+      productType: "ONE_OF_A_KIND",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyerD.user.id, [
+      { productId: pieceD.id, variantId: pieceD.variantId, quantity: 1 },
+    ]);
+
+    const resD1 = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerD.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resD1.status).toBe(200);
+    const orderD1 = (
+      (await resD1.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderD1Db = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderD1.orderNumber),
+      "order D1 for early auto refund webhook race",
+    );
+    const piD1 = requireDefined(
+      orderD1Db.payments[0]?.providerReference,
+      "pi D1 for early auto refund webhook race",
+    );
+
+    const resD2 = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyerD.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: {
+          ...VALID_BD_ADDRESS,
+          streetAddress: "House 66, Road 12, Dhanmondi",
+        },
+        expectedTotal: 1670,
+      }),
+    });
+    expect(resD2.status).toBe(200);
+
+    let earlyAutoRefundId = "";
+    fakeGateway.setNextRefundOutcome({ status: "pending" });
+    fakeGateway.setRefundInterceptor(async (_piId, _key, defaultRefund) => {
+      fakeGateway.setRefundInterceptor(null);
+      const createdRefund = await defaultRefund();
+      earlyAutoRefundId = createdRefund.id;
+      const earlyHook = await postSignedRefundWebhook({
+        type: "refund.updated",
+        refundId: createdRefund.id,
+        providerReference: piD1,
+        amount: 167000,
+        currency: "bdt",
+        metadata: createdRefund.metadata,
+        status: "succeeded",
+      });
+      expect(earlyHook.status).toBe(200);
+      return createdRefund;
+    });
+
+    const lateD1 = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: piD1,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(lateD1.status).toBe(200);
+    expect(earlyAutoRefundId).not.toBe("");
+
+    const afterEarlyAutoD1 = requireDefined(
+      await checkoutRepo.findOrderByNumber(orderD1.orderNumber),
+      "order D1 after early auto refund race",
+    );
+    expect(afterEarlyAutoD1.orderStatus).toBe("CANCELLED");
+    expect(afterEarlyAutoD1.paymentStatus).toBe("REFUNDED");
+    expect(afterEarlyAutoD1.payments[0]?.refundId).toBe(earlyAutoRefundId);
+    expect(afterEarlyAutoD1.payments[0]?.refundStatus).toBe("SUCCEEDED");
+  });
+
+  it("persists refund ID and failed reconciliation state on partial and wrong currency refunds during creation and status reconciliation (AC-14, AC-15)", async () => {
+    const createReplacedOrder = async (
+      title: string,
+      replacementStreet: string,
+    ): Promise<{
+      accessToken: string;
+      orderNumber: string;
+      providerReference: string;
+    }> => {
+      const buyer = await createTestUser();
+      const piece = await createTestProduct({
+        title,
+        productType: "ONE_OF_A_KIND",
+        stockQuantity: 1,
+      });
+      await seedCartItems(buyer.user.id, [
+        { productId: piece.id, variantId: piece.variantId, quantity: 1 },
+      ]);
+
+      const firstRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+        method: "POST",
+        headers: authHeaders(buyer.accessToken),
+        body: JSON.stringify({
+          currency: "BDT",
+          shippingAddress: VALID_BD_ADDRESS,
+          expectedTotal: 1670,
+        }),
+      });
+      expect(firstRes.status).toBe(200);
+      const firstOrder = (
+        (await firstRes.json()) as { data: CheckoutOrderCreateResponseDto }
+      ).data;
+      const firstDb = requireDefined(
+        await checkoutRepo.findOrderByNumber(firstOrder.orderNumber),
+        `order for ${title}`,
+      );
+      const pi = requireDefined(
+        firstDb.payments[0]?.providerReference,
+        `pi for ${title}`,
+      );
+
+      const replaceRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+        method: "POST",
+        headers: authHeaders(buyer.accessToken),
+        body: JSON.stringify({
+          currency: "BDT",
+          shippingAddress: {
+            ...VALID_BD_ADDRESS,
+            streetAddress: replacementStreet,
+          },
+          expectedTotal: 1670,
+        }),
+      });
+      expect(replaceRes.status).toBe(200);
+
+      return {
+        accessToken: buyer.accessToken,
+        orderNumber: firstOrder.orderNumber,
+        providerReference: pi,
+      };
+    };
+
+    // --- Scenario 1: Partial refund returned during refund creation ---
+    const case1 = await createReplacedOrder(
+      "Creation Partial Refund Bear",
+      "House 11, Road 1, Banani",
+    );
+    const refundsBeforeCase1 = fakeGateway.getRefunds().length;
+    fakeGateway.setNextRefundOutcome({
+      status: "succeeded",
+      amount: 50000,
+    });
+    const hook1 = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: case1.providerReference,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(hook1.status).toBe(200);
+    expect(fakeGateway.getRefunds().length).toBe(refundsBeforeCase1 + 1);
+    const createdRefund1 = requireDefined(
+      fakeGateway
+        .getRefunds()
+        .find((r) => r.providerReference === case1.providerReference),
+      "created partial refund 1",
+    );
+
+    const db1 = requireDefined(
+      await checkoutRepo.findOrderByNumber(case1.orderNumber),
+      "db after partial creation refund",
+    );
+    expect(db1.orderStatus).toBe("CANCELLED");
+    expect(db1.paymentStatus).toBe("UNPAID");
+    expect(db1.payments[0]?.status).toBe("SUCCEEDED");
+    expect(db1.payments[0]?.refundId).toBe(createdRefund1.refundId);
+    expect(db1.payments[0]?.refundStatus).toBe("FAILED");
+    expect(db1.payments[0]?.refundFailureReason).toBe(
+      "refund_amount_or_currency_mismatch",
+    );
+
+    const status1Res = await fetch(
+      `${baseUrl}/api/checkout/orders/${case1.orderNumber}`,
+      { headers: authHeaders(case1.accessToken) },
+    );
+    expect(status1Res.status).toBe(200);
+    const status1Dto = (
+      (await status1Res.json()) as { data: CheckoutOrderStatusDto }
+    ).data;
+    expect(status1Dto.orderStatus).toBe("CANCELLED");
+    expect(status1Dto.paymentStatus).toBe("UNPAID");
+    expect(status1Dto.refundStatus).toBe("FAILED");
+
+    // Duplicate payment_intent.succeeded webhook reuses the recorded refundId without creating a second refund
+    const refundsBeforeRetry1 = fakeGateway.getRefunds().length;
+    const retryHook1 = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: case1.providerReference,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(retryHook1.status).toBe(200);
+    expect(fakeGateway.getRefunds().length).toBe(refundsBeforeRetry1);
+
+    // --- Scenario 2: Wrong currency refund returned during refund creation ---
+    const case2 = await createReplacedOrder(
+      "Creation Wrong Currency Refund Bear",
+      "House 22, Road 2, Banani",
+    );
+    fakeGateway.setNextRefundOutcome({
+      status: "succeeded",
+      currency: "USD",
+    });
+    const hook2 = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: case2.providerReference,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(hook2.status).toBe(200);
+    const createdRefund2 = requireDefined(
+      fakeGateway
+        .getRefunds()
+        .find((r) => r.providerReference === case2.providerReference),
+      "created wrong currency refund 2",
+    );
+
+    const db2 = requireDefined(
+      await checkoutRepo.findOrderByNumber(case2.orderNumber),
+      "db after wrong currency creation refund",
+    );
+    expect(db2.orderStatus).toBe("CANCELLED");
+    expect(db2.paymentStatus).toBe("UNPAID");
+    expect(db2.payments[0]?.refundId).toBe(createdRefund2.refundId);
+    expect(db2.payments[0]?.refundStatus).toBe("FAILED");
+    expect(db2.payments[0]?.refundFailureReason).toBe(
+      "refund_amount_or_currency_mismatch",
+    );
+
+    const status2Res = await fetch(
+      `${baseUrl}/api/checkout/orders/${case2.orderNumber}`,
+      { headers: authHeaders(case2.accessToken) },
+    );
+    expect(status2Res.status).toBe(200);
+    const status2Dto = (
+      (await status2Res.json()) as { data: CheckoutOrderStatusDto }
+    ).data;
+    expect(status2Dto.paymentStatus).toBe("UNPAID");
+    expect(status2Dto.refundStatus).toBe("FAILED");
+
+    // --- Scenario 3: Partial refund observed during status reconciliation of a PENDING refund ---
+    const case3 = await createReplacedOrder(
+      "Reconcile Partial Refund Bear",
+      "House 33, Road 3, Gulshan",
+    );
+    fakeGateway.setNextRefundOutcome({ status: "pending" });
+    const hook3 = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: case3.providerReference,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(hook3.status).toBe(200);
+    const pendingDb3 = requireDefined(
+      await checkoutRepo.findOrderByNumber(case3.orderNumber),
+      "pending refund db 3",
+    );
+    const refundId3 = requireDefined(
+      pendingDb3.payments[0]?.refundId,
+      "pending refund id 3",
+    );
+    expect(pendingDb3.payments[0]?.refundStatus).toBe("PENDING");
+
+    fakeGateway.setRefundState(refundId3, {
+      status: "succeeded",
+      amount: 50000,
+    });
+
+    const status3Res = await fetch(
+      `${baseUrl}/api/checkout/orders/${case3.orderNumber}`,
+      { headers: authHeaders(case3.accessToken) },
+    );
+    expect(status3Res.status).toBe(200);
+    const status3Dto = (
+      (await status3Res.json()) as { data: CheckoutOrderStatusDto }
+    ).data;
+    expect(status3Dto.orderStatus).toBe("CANCELLED");
+    expect(status3Dto.paymentStatus).toBe("UNPAID");
+    expect(status3Dto.refundStatus).toBe("FAILED");
+
+    const db3 = requireDefined(
+      await checkoutRepo.findOrderByNumber(case3.orderNumber),
+      "db after partial reconcile refund",
+    );
+    expect(db3.paymentStatus).toBe("UNPAID");
+    expect(db3.payments[0]?.refundId).toBe(refundId3);
+    expect(db3.payments[0]?.refundStatus).toBe("FAILED");
+    expect(db3.payments[0]?.refundFailureReason).toBe(
+      "refund_amount_or_currency_mismatch",
+    );
+
+    // --- Scenario 4: Wrong currency refund observed during status reconciliation of a PENDING refund ---
+    const case4 = await createReplacedOrder(
+      "Reconcile Wrong Currency Refund Bear",
+      "House 44, Road 4, Gulshan",
+    );
+    fakeGateway.setNextRefundOutcome({ status: "pending" });
+    const hook4 = await postSignedWebhook({
+      type: "payment_intent.succeeded",
+      providerReference: case4.providerReference,
+      amountReceived: 167000,
+      currency: "BDT",
+    });
+    expect(hook4.status).toBe(200);
+    const pendingDb4 = requireDefined(
+      await checkoutRepo.findOrderByNumber(case4.orderNumber),
+      "pending refund db 4",
+    );
+    const refundId4 = requireDefined(
+      pendingDb4.payments[0]?.refundId,
+      "pending refund id 4",
+    );
+    expect(pendingDb4.payments[0]?.refundStatus).toBe("PENDING");
+
+    fakeGateway.setRefundState(refundId4, {
+      status: "succeeded",
+      currency: "USD",
+    });
+
+    const status4Res = await fetch(
+      `${baseUrl}/api/checkout/orders/${case4.orderNumber}`,
+      { headers: authHeaders(case4.accessToken) },
+    );
+    expect(status4Res.status).toBe(200);
+    const status4Dto = (
+      (await status4Res.json()) as { data: CheckoutOrderStatusDto }
+    ).data;
+    expect(status4Dto.orderStatus).toBe("CANCELLED");
+    expect(status4Dto.paymentStatus).toBe("UNPAID");
+    expect(status4Dto.refundStatus).toBe("FAILED");
+
+    const db4 = requireDefined(
+      await checkoutRepo.findOrderByNumber(case4.orderNumber),
+      "db after wrong currency reconcile refund",
+    );
+    expect(db4.paymentStatus).toBe("UNPAID");
+    expect(db4.payments[0]?.refundId).toBe(refundId4);
+    expect(db4.payments[0]?.refundStatus).toBe("FAILED");
+    expect(db4.payments[0]?.refundFailureReason).toBe(
+      "refund_amount_or_currency_mismatch",
+    );
+  });
 });

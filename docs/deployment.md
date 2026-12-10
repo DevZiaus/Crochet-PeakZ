@@ -40,14 +40,20 @@ openssl rand -hex 32   # JWT_SECRET
 openssl rand -hex 32   # JWT_REFRESH_SECRET (must differ from JWT_SECRET)
 openssl rand -hex 32   # PROXY_SHARED_SECRET
 openssl rand -hex 32   # POSTGRES_PASSWORD
-# Then fill in the real RESEND_API_KEY, EMAIL_FROM, and the four OAuth values.
+# Then fill in the real RESEND_API_KEY, EMAIL_FROM, the four OAuth values,
+# and the three Stripe values (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
+# NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).
 # OAuth variables are required even when you only use email and password sign in.
 
 docker compose up -d --build
 ```
 
-The API validates every auth variable at startup, so a placeholder in any of
-those fields, not just `POSTGRES_PASSWORD`, makes it exit immediately.
+Both the `api` and `web` containers run with `NODE_ENV=production` and validate
+their required variables at startup, so a placeholder in any auth field or any
+of the three Stripe variables (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
+`NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`), not just `POSTGRES_PASSWORD`, makes the
+stack exit immediately. See [Stripe checkout and payments](#stripe-checkout-and-payments-api-and-web)
+and [Stripe Dashboard setup](#stripe-dashboard-setup) for keys and webhook setup.
 
 That starts:
 
@@ -146,7 +152,10 @@ Wildcards are rejected because the API enables credentialed CORS.
 - Build Command: `npm run build:shared && npm run build --workspace=@crochet-peakz/web`
 - Output Directory: `apps/web/.next`
 - Node.js: 24.x
-- Environment: `NEXT_PUBLIC_API_URL=https://api.example.com/api`
+- Environment: `NEXT_PUBLIC_API_URL=https://api.example.com/api`,
+  `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, and the auth proxy variables
+  (`API_INTERNAL_URL`, `PROXY_SHARED_SECRET`, `WEB_APP_URL`,
+  `TRUSTED_PROXY_HOPS`).
 - Vercel builds from the repository root, so the shared workspace package is available.
 
 ### Heroku (backend)
@@ -156,7 +165,12 @@ The Node.js buildpack path works without Docker:
 - `heroku-postbuild` builds the shared package and the API.
 - `Procfile` declares the release migration and the web process.
 - Config vars: `DATABASE_URL`, `CORS_ORIGIN`, `NODE_ENV=production`,
-  `TRUST_PROXY=1` (Heroku terminates TLS at its router), plus future secrets.
+  `TRUST_PROXY=1` (Heroku terminates TLS at its router), the required auth and
+  catalog variables (`JWT_SECRET`, `JWT_REFRESH_SECRET`, `PROXY_SHARED_SECRET`,
+  `WEB_APP_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `FACEBOOK_APP_ID`,
+  `FACEBOOK_APP_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM`,
+  `CLOUDINARY_CLOUD_NAME`), and Stripe keys (`STRIPE_SECRET_KEY`,
+  `STRIPE_WEBHOOK_SECRET`; see [Stripe Dashboard setup](#stripe-dashboard-setup)).
 
 Docker hosts can use the `api` target instead:
 

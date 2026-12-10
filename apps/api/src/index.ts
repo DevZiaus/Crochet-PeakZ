@@ -47,10 +47,12 @@ dotenv.config({ quiet: true });
 
 /**
  * Registers SIGTERM/SIGINT handlers so containers and process managers can
- * stop the API without dropping in-flight requests or leaking DB connections.
+ * stop the API without dropping in-flight requests, active expiry ticks, or
+ * leaking DB connections.
  *
  * @param server HTTP server returned by `app.listen`.
  * @param database Database handle to close.
+ * @param expirySweep Optional order expiry sweep handle to drain before DB disconnect.
  */
 function installShutdownHandlers(
   server: Server,
@@ -66,7 +68,7 @@ function installShutdownHandlers(
     shuttingDown = true;
 
     console.log(`[API] ${signal} received, shutting down gracefully`);
-    expirySweep?.stop();
+    const sweepStopped = expirySweep?.stop() ?? Promise.resolve();
 
     const forceExit = setTimeout(() => {
       console.error("[API] Graceful shutdown timed out, forcing exit");
@@ -74,12 +76,21 @@ function installShutdownHandlers(
     }, 10_000);
     forceExit.unref();
 
-    server.close(() => {
-      void database.disconnect().finally(() => {
+    const serverClosed = new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+
+    void Promise.allSettled([serverClosed, sweepStopped])
+      .then(() => database.disconnect())
+      .catch((error: unknown) => {
+        console.error("[API] Error disconnecting database:", error);
+      })
+      .finally(() => {
         clearTimeout(forceExit);
         process.exit(0);
       });
-    });
   };
 
   process.once("SIGTERM", () => {

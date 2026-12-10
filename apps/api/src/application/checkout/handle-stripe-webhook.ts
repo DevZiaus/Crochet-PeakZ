@@ -1,6 +1,9 @@
 import {
+  isAutomaticLateSuccessRefundMetadata,
+  isMatchingFullOrderRefund,
   mapGatewayRefundStatus,
   resolveCancelReasonForStripeCanceled,
+  toMinorUnits,
 } from "../../domain/checkout/index.js";
 import {
   confirmPayment,
@@ -160,6 +163,70 @@ export async function handleStripeWebhook(
         type: event.type,
         refundId: refund.id,
         paymentIntentId: refund.paymentIntentId,
+      });
+      await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+      return { received: true };
+    }
+
+    const matchedPayment = match.order.payments.find(
+      (payment) => payment.providerReference === match.providerReference,
+    );
+    const isEligibleLateSuccessOrder =
+      match.order.orderStatus === "CANCELLED" &&
+      match.order.paymentStatus !== "PAID" &&
+      matchedPayment?.status === "SUCCEEDED";
+    const isTrackedRefund =
+      matchedPayment !== undefined && matchedPayment.refundId === refund.id;
+    const isIdentifiedUntrackedAutoRefund =
+      matchedPayment !== undefined &&
+      matchedPayment.refundId === null &&
+      isAutomaticLateSuccessRefundMetadata(refund.metadata, match.order.id);
+
+    if (
+      !matchedPayment ||
+      !isEligibleLateSuccessOrder ||
+      (!isTrackedRefund && !isIdentifiedUntrackedAutoRefund)
+    ) {
+      deps.logger.warn("checkout.webhook_refund_ignored", {
+        eventId: event.id,
+        type: event.type,
+        orderNumber: match.order.orderNumber,
+        paymentIntentId: match.providerReference,
+        refundId: refund.id,
+        trackedRefundId: matchedPayment?.refundId ?? null,
+        reason: !matchedPayment
+          ? "payment_missing"
+          : !isEligibleLateSuccessOrder
+            ? "order_not_late_refund"
+            : "untracked_refund_id",
+      });
+      await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
+      return { received: true };
+    }
+
+    const expectedAmountMinor = toMinorUnits(match.order.totalAmount);
+    if (
+      !isMatchingFullOrderRefund({
+        refundPaymentIntentId: refund.paymentIntentId,
+        expectedProviderReference: matchedPayment.providerReference,
+        refundAmountMinor: refund.amount,
+        expectedAmountMinor,
+        refundCurrency: refund.currency,
+        expectedCurrency: match.order.currency,
+      })
+    ) {
+      deps.logger.warn("checkout.webhook_refund_ignored", {
+        eventId: event.id,
+        type: event.type,
+        orderNumber: match.order.orderNumber,
+        paymentIntentId: matchedPayment.providerReference,
+        refundId: refund.id,
+        refundPaymentIntentId: refund.paymentIntentId,
+        expectedAmountMinor,
+        receivedAmountMinor: refund.amount,
+        expectedCurrency: match.order.currency,
+        receivedCurrency: refund.currency,
+        reason: "amount_or_currency_mismatch",
       });
       await deps.checkout.markWebhookEventProcessed(claim.id, deps.clock.now());
       return { received: true };

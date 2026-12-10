@@ -125,8 +125,13 @@ describe("StripePaymentGateway", () => {
           id: "re_test_1",
           object: "refund",
           payment_intent: "pi_test_1",
+          amount: 167000,
+          currency: "bdt",
           status: "succeeded",
-          metadata: {},
+          metadata: {
+            checkoutRefundSource: "late_success_auto",
+            orderId: "ord-1",
+          },
         },
       },
     });
@@ -137,8 +142,14 @@ describe("StripePaymentGateway", () => {
     expect(verifiedUpdated.refund).toEqual({
       id: "re_test_1",
       paymentIntentId: "pi_test_1",
+      amount: 167000,
+      currency: "BDT",
       status: "succeeded",
       failureReason: null,
+      metadata: {
+        checkoutRefundSource: "late_success_auto",
+        orderId: "ord-1",
+      },
     });
 
     const failedEvent = buildSignedEvent(stripe, {
@@ -152,6 +163,8 @@ describe("StripePaymentGateway", () => {
           id: "re_test_2",
           object: "refund",
           payment_intent: { id: "pi_test_2" },
+          amount: 2400,
+          currency: "usd",
           status: "failed",
           failure_reason: "expired_or_canceled_card",
           metadata: {},
@@ -165,8 +178,11 @@ describe("StripePaymentGateway", () => {
     expect(verifiedFailed.refund).toEqual({
       id: "re_test_2",
       paymentIntentId: "pi_test_2",
+      amount: 2400,
+      currency: "USD",
       status: "failed",
       failureReason: "expired_or_canceled_card",
+      metadata: {},
     });
 
     const unknownStatusEvent = buildSignedEvent(stripe, {
@@ -192,8 +208,11 @@ describe("StripePaymentGateway", () => {
     expect(verifiedUnknown.refund).toEqual({
       id: "re_test_3",
       paymentIntentId: "pi_test_3",
+      amount: null,
+      currency: null,
       status: "pending",
       failureReason: null,
+      metadata: {},
     });
   });
 
@@ -415,8 +434,14 @@ describe("StripePaymentGateway", () => {
           id: "re_live_1",
           object: "refund",
           payment_intent: "pi_refund_1",
+          amount: 167000,
+          currency: "bdt",
           status: "pending",
           failure_reason: null,
+          metadata: {
+            checkoutRefundSource: "late_success_auto",
+            orderId: "ord-ref-1",
+          },
         });
       }
       if (req.method === "GET" && req.url.endsWith("/v1/refunds/re_live_1")) {
@@ -424,8 +449,14 @@ describe("StripePaymentGateway", () => {
           id: "re_live_1",
           object: "refund",
           payment_intent: "pi_refund_1",
+          amount: 167000,
+          currency: "bdt",
           status: "failed",
           failure_reason: "expired_or_canceled_card",
+          metadata: {
+            checkoutRefundSource: "late_success_auto",
+            orderId: "ord-ref-1",
+          },
         });
       }
       return jsonResponse({
@@ -448,26 +479,45 @@ describe("StripePaymentGateway", () => {
     const createdRefund = await stubGateway.refundPaymentIntent(
       "pi_refund_1",
       "refund:pi_refund_1",
+      {
+        checkoutRefundSource: "late_success_auto",
+        orderId: "ord-ref-1",
+      },
     );
     expect(createdRefund).toEqual({
       id: "re_live_1",
       paymentIntentId: "pi_refund_1",
+      amount: 167000,
+      currency: "BDT",
       status: "pending",
       failureReason: null,
+      metadata: {
+        checkoutRefundSource: "late_success_auto",
+        orderId: "ord-ref-1",
+      },
     });
     expect(requests[0]?.headers.get("idempotency-key")).toBe(
       "refund:pi_refund_1",
     );
-    expect(
-      new URLSearchParams(requests[0]?.body ?? "").get("payment_intent"),
-    ).toBe("pi_refund_1");
+    const refundForm = new URLSearchParams(requests[0]?.body ?? "");
+    expect(refundForm.get("payment_intent")).toBe("pi_refund_1");
+    expect(refundForm.get("metadata[checkoutRefundSource]")).toBe(
+      "late_success_auto",
+    );
+    expect(refundForm.get("metadata[orderId]")).toBe("ord-ref-1");
 
     const retrievedRefund = await stubGateway.retrieveRefund("re_live_1");
     expect(retrievedRefund).toEqual({
       id: "re_live_1",
       paymentIntentId: "pi_refund_1",
+      amount: 167000,
+      currency: "BDT",
       status: "failed",
       failureReason: "expired_or_canceled_card",
+      metadata: {
+        checkoutRefundSource: "late_success_auto",
+        orderId: "ord-ref-1",
+      },
     });
 
     const retrievedIntent =

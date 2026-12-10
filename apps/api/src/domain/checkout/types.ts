@@ -48,6 +48,19 @@ export const CHECKOUT_PROCESSING_DEFER_MS = 5 * 60 * 1000;
 /** Maximum time (24 hours) a `processing` PaymentIntent can extend an order hold. */
 export const CHECKOUT_MAX_PROCESSING_HOLD_MS = 24 * 60 * 60 * 1000;
 
+/** Metadata marker written on automatic full late success refunds created by checkout. */
+export const CHECKOUT_LATE_SUCCESS_REFUND_SOURCE = "late_success_auto";
+
+/** Inputs required to confirm a gateway refund matches an order's PaymentIntent, amount, and currency. */
+export interface FullOrderRefundMatchInput {
+  refundPaymentIntentId: string | null;
+  expectedProviderReference: string;
+  refundAmountMinor: number | null;
+  expectedAmountMinor: number;
+  refundCurrency: string | null;
+  expectedCurrency: CheckoutCurrency;
+}
+
 /** Minimal shipping zone projection used by pure shipping selection rules. */
 export interface ShippingZoneSnapshot {
   id: string;

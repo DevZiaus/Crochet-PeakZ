@@ -1,6 +1,7 @@
 import { sha256Hex } from "./sha256.js";
 import {
   CHECKOUT_HOLD_MS,
+  CHECKOUT_LATE_SUCCESS_REFUND_SOURCE,
   CHECKOUT_MAX_PROCESSING_HOLD_MS,
   CHECKOUT_PROCESSING_DEFER_MS,
   type CheckoutCancelReason,
@@ -12,6 +13,7 @@ import {
   type CheckoutPaymentRefundStatus,
   type CheckoutPaymentStatus,
   type CheckoutTotalsLineInput,
+  type FullOrderRefundMatchInput,
   type LatePaymentSuccessAction,
   type SelectedShippingZone,
   type ShippingZoneSnapshot,
@@ -442,6 +444,51 @@ export function canTransitionRefundStatus(
     return current !== "FAILED" && current !== "CANCELED";
   }
   return true;
+}
+
+/**
+ * Verifies that a gateway refund matches the payment's PaymentIntent and covers
+ * the full order amount in the exact order currency. Rejects partial refunds,
+ * currency mismatches, missing fields, and unrelated PaymentIntents.
+ *
+ * @param input Gateway refund fields and expected order payment values.
+ * @returns True only when PaymentIntent, integer minor amount, and currency all match.
+ */
+export function isMatchingFullOrderRefund(
+  input: FullOrderRefundMatchInput,
+): boolean {
+  if (input.refundPaymentIntentId !== input.expectedProviderReference) {
+    return false;
+  }
+  if (
+    input.refundAmountMinor === null ||
+    !Number.isInteger(input.refundAmountMinor) ||
+    input.refundAmountMinor !== input.expectedAmountMinor
+  ) {
+    return false;
+  }
+  if (input.refundCurrency !== input.expectedCurrency) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Checks whether refund metadata positively identifies an automatic late success
+ * refund created by Crochet PeakZ for the given order.
+ *
+ * @param metadata Refund metadata key/value map from Stripe.
+ * @param orderId Internal order identifier.
+ * @returns True when the metadata matches our automatic refund tag for this order.
+ */
+export function isAutomaticLateSuccessRefundMetadata(
+  metadata: Readonly<Record<string, string>>,
+  orderId: string,
+): boolean {
+  return (
+    metadata["checkoutRefundSource"] === CHECKOUT_LATE_SUCCESS_REFUND_SOURCE &&
+    metadata["orderId"] === orderId
+  );
 }
 
 /**

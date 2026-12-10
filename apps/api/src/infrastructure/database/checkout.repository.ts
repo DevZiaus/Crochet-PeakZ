@@ -1219,7 +1219,8 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
               "user_id" AS "userId",
               "order_status" AS "orderStatus",
               "payment_status" AS "paymentStatus",
-              "cancel_reason" AS "cancelReason"
+              "cancel_reason" AS "cancelReason",
+              "expires_at" AS "expiresAt"
             FROM "orders"
             WHERE "id" = ${input.orderId}
             FOR UPDATE SKIP LOCKED
@@ -1231,7 +1232,8 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
               "user_id" AS "userId",
               "order_status" AS "orderStatus",
               "payment_status" AS "paymentStatus",
-              "cancel_reason" AS "cancelReason"
+              "cancel_reason" AS "cancelReason",
+              "expires_at" AS "expiresAt"
             FROM "orders"
             WHERE "id" = ${input.orderId}
             FOR UPDATE
@@ -1239,6 +1241,43 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
 
       const row = lockedRows[0];
       if (!row || row.orderStatus !== "PENDING_PAYMENT") {
+        return false;
+      }
+
+      const attempts = await tx.payment.findMany({
+        where: { orderId: input.orderId },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { providerReference: true, status: true },
+      });
+      const latestActiveAttempt = [...attempts]
+        .reverse()
+        .find((attempt) => attempt.status !== "CANCELLED");
+      const activeAttempt = latestActiveAttempt ?? attempts.at(-1);
+      if (
+        activeAttempt &&
+        activeAttempt.providerReference !== input.providerReference
+      ) {
+        await tx.payment.updateMany({
+          where: {
+            orderId: input.orderId,
+            providerReference: input.providerReference,
+            status: { not: "SUCCEEDED" },
+          },
+          data: {
+            status: "CANCELLED",
+            failureCode: "PAYMENT_MISMATCH",
+            failureMessage: input.failureMessage.slice(0, 500),
+            updatedAt: input.now,
+          },
+        });
+        return false;
+      }
+
+      if (
+        row.expiresAt === null ||
+        row.expiresAt === undefined ||
+        row.expiresAt.getTime() > input.now.getTime()
+      ) {
         return false;
       }
 
@@ -1256,6 +1295,8 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
             "updated_at" = ${input.now}
         WHERE "id" = ${input.orderId}
           AND "order_status" = 'PENDING_PAYMENT'
+          AND "expires_at" IS NOT NULL
+          AND "expires_at" <= ${input.now}
       `;
       if (updated !== 1) {
         return false;
@@ -1538,6 +1579,17 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         );
       }
 
+      if (
+        locked.orderStatus !== "CANCELLED" ||
+        locked.paymentStatus === "PAID"
+      ) {
+        const existingOrder = await tx.order.findUniqueOrThrow({
+          where: { id: input.orderId },
+          include: ORDER_INCLUDE,
+        });
+        return { applied: false, order: mapOrder(existingOrder) };
+      }
+
       const paymentRow = await tx.payment.findFirst({
         where: {
           orderId: input.orderId,
@@ -1545,12 +1597,17 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         },
         select: {
           id: true,
+          status: true,
           refundId: true,
           refundStatus: true,
         },
       });
 
-      if (!paymentRow) {
+      if (
+        !paymentRow ||
+        paymentRow.status !== "SUCCEEDED" ||
+        (paymentRow.refundId !== null && paymentRow.refundId !== input.refundId)
+      ) {
         const existingOrder = await tx.order.findUniqueOrThrow({
           where: { id: input.orderId },
           include: ORDER_INCLUDE,
@@ -1589,11 +1646,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         },
       });
 
-      if (
-        input.refundStatus === "SUCCEEDED" &&
-        locked.orderStatus === "CANCELLED" &&
-        locked.paymentStatus !== "PAID"
-      ) {
+      if (input.refundStatus === "SUCCEEDED") {
         await tx.$executeRaw`
           UPDATE "orders"
           SET "payment_status" = 'REFUNDED',
@@ -1605,7 +1658,6 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
       } else if (
         (input.refundStatus === "FAILED" ||
           input.refundStatus === "CANCELED") &&
-        locked.orderStatus === "CANCELLED" &&
         locked.paymentStatus === "REFUNDED"
       ) {
         await tx.$executeRaw`

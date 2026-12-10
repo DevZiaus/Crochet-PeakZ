@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  CHECKOUT_LATE_SUCCESS_REFUND_SOURCE,
   calculateCheckoutDomainTotals,
   canCancelPendingOrder,
   canConfirmPendingOrder,
@@ -13,6 +14,8 @@ import {
   computeSortedStockDeltas,
   formatOrderNumber,
   getDhakaDateParts,
+  isAutomaticLateSuccessRefundMetadata,
+  isMatchingFullOrderRefund,
   mapGatewayRefundStatus,
   paymentMethodTypesForCurrency,
   resolveCancelReasonForStripeCanceled,
@@ -331,6 +334,77 @@ describe("checkout domain rules", () => {
     expect(canTransitionRefundStatus("FAILED", "SUCCEEDED")).toBe(false);
     expect(canTransitionRefundStatus("SUCCEEDED", "FAILED")).toBe(true);
     expect(canTransitionRefundStatus("SUCCEEDED", "CANCELED")).toBe(true);
+
+    expect(
+      isMatchingFullOrderRefund({
+        refundPaymentIntentId: "pi_1",
+        expectedProviderReference: "pi_1",
+        refundAmountMinor: 167000,
+        expectedAmountMinor: 167000,
+        refundCurrency: "BDT",
+        expectedCurrency: "BDT",
+      }),
+    ).toBe(true);
+    expect(
+      isMatchingFullOrderRefund({
+        refundPaymentIntentId: "pi_1",
+        expectedProviderReference: "pi_1",
+        refundAmountMinor: 50000,
+        expectedAmountMinor: 167000,
+        refundCurrency: "BDT",
+        expectedCurrency: "BDT",
+      }),
+    ).toBe(false);
+    expect(
+      isMatchingFullOrderRefund({
+        refundPaymentIntentId: "pi_1",
+        expectedProviderReference: "pi_1",
+        refundAmountMinor: null,
+        expectedAmountMinor: 167000,
+        refundCurrency: "BDT",
+        expectedCurrency: "BDT",
+      }),
+    ).toBe(false);
+    expect(
+      isMatchingFullOrderRefund({
+        refundPaymentIntentId: "pi_1",
+        expectedProviderReference: "pi_1",
+        refundAmountMinor: 167000,
+        expectedAmountMinor: 167000,
+        refundCurrency: "USD",
+        expectedCurrency: "BDT",
+      }),
+    ).toBe(false);
+    expect(
+      isMatchingFullOrderRefund({
+        refundPaymentIntentId: "pi_other",
+        expectedProviderReference: "pi_1",
+        refundAmountMinor: 167000,
+        expectedAmountMinor: 167000,
+        refundCurrency: "BDT",
+        expectedCurrency: "BDT",
+      }),
+    ).toBe(false);
+
+    expect(
+      isAutomaticLateSuccessRefundMetadata(
+        {
+          checkoutRefundSource: CHECKOUT_LATE_SUCCESS_REFUND_SOURCE,
+          orderId: "ord-1",
+        },
+        "ord-1",
+      ),
+    ).toBe(true);
+    expect(
+      isAutomaticLateSuccessRefundMetadata(
+        {
+          checkoutRefundSource: CHECKOUT_LATE_SUCCESS_REFUND_SOURCE,
+          orderId: "ord-other",
+        },
+        "ord-1",
+      ),
+    ).toBe(false);
+    expect(isAutomaticLateSuccessRefundMetadata({}, "ord-1")).toBe(false);
 
     expect(
       shouldApplyPaymentFailureEvent(

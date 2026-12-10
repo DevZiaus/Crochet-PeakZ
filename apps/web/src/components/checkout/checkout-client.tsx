@@ -445,8 +445,20 @@ export function CheckoutClient({
     void performRequote(activeCurrency, nextCountry, true);
   }
 
+  const quoteStale =
+    requoteError !== null ||
+    quote.currency !== activeCurrency ||
+    quote.countryCode.trim().toUpperCase() !==
+      form.countryCode.trim().toUpperCase();
+
   function handleBeforeSubmit(): boolean {
-    if (!cartReady || needsMergeRequote || mergeRequoteFailed || requoting) {
+    if (
+      !cartReady ||
+      needsMergeRequote ||
+      mergeRequoteFailed ||
+      requoting ||
+      quoteStale
+    ) {
       return false;
     }
 
@@ -467,7 +479,13 @@ export function CheckoutClient({
   }
 
   async function handleCreateOrder(): Promise<CheckoutOrderCreateResponseDto | null> {
-    if (!cartReady || needsMergeRequote || mergeRequoteFailed || requoting) {
+    if (
+      !cartReady ||
+      needsMergeRequote ||
+      mergeRequoteFailed ||
+      requoting ||
+      quoteStale
+    ) {
       return null;
     }
 
@@ -683,7 +701,8 @@ export function CheckoutClient({
     !cartReady ||
     needsMergeRequote ||
     mergeRequoteFailed ||
-    requoting;
+    requoting ||
+    quoteStale;
 
   const payLabel =
     quote.total !== null

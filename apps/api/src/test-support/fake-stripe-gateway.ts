@@ -23,8 +23,11 @@ export interface FakeRefundRecord {
   refundId: string;
   providerReference: string;
   idempotencyKey: string;
+  amount: number;
+  currency: string;
   status: CheckoutGatewayRefundStatus;
   failureReason: string | null;
+  metadata: Record<string, string>;
 }
 
 /**
@@ -55,6 +58,8 @@ export class FakeStripeGateway implements PaymentGateway {
   private nextRefundOutcome: {
     status: CheckoutGatewayRefundStatus;
     failureReason?: string | null;
+    amount?: number | null;
+    currency?: string | null;
   } | null = null;
   private readonly retrieveErrorsByIntent = new Map<string, Error>();
   private createInterceptor:
@@ -135,6 +140,8 @@ export class FakeStripeGateway implements PaymentGateway {
     outcome: {
       status: CheckoutGatewayRefundStatus;
       failureReason?: string | null;
+      amount?: number | null;
+      currency?: string | null;
     } | null,
   ): void {
     this.nextRefundOutcome = outcome;
@@ -143,7 +150,12 @@ export class FakeStripeGateway implements PaymentGateway {
   /** Updates an existing in memory refund for asynchronous status test scenarios. */
   setRefundState(
     refundId: string,
-    patch: Partial<Pick<FakeRefundRecord, "status" | "failureReason">>,
+    patch: Partial<
+      Pick<
+        FakeRefundRecord,
+        "status" | "failureReason" | "amount" | "currency" | "providerReference"
+      >
+    >,
   ): FakeRefundRecord {
     const existing = this.refundsById.get(refundId);
     if (!existing) {
@@ -152,6 +164,10 @@ export class FakeStripeGateway implements PaymentGateway {
     const updated: FakeRefundRecord = {
       ...existing,
       ...patch,
+      currency:
+        patch.currency !== undefined
+          ? patch.currency.trim().toUpperCase()
+          : existing.currency,
     };
     this.refundsById.set(refundId, updated);
     this.refundsByIdempotencyKey.set(updated.idempotencyKey, updated);
@@ -378,6 +394,7 @@ export class FakeStripeGateway implements PaymentGateway {
   refundPaymentIntent(
     providerReference: string,
     idempotencyKey: string,
+    metadata?: Record<string, string>,
   ): Promise<RefundSnapshot> {
     const defaultRefund = (): Promise<RefundSnapshot> => {
       if (this.nextRefundError) {
@@ -391,28 +408,46 @@ export class FakeStripeGateway implements PaymentGateway {
         return Promise.resolve({
           id: existing.refundId,
           paymentIntentId: existing.providerReference,
+          amount: existing.amount,
+          currency: existing.currency,
           status: existing.status,
           failureReason: existing.failureReason,
+          metadata: { ...existing.metadata },
         });
       }
 
       this.refundSequence += 1;
       const queued = this.nextRefundOutcome;
       this.nextRefundOutcome = null;
+      const intent = this.intents.get(providerReference);
+      const amount =
+        queued?.amount !== undefined && queued.amount !== null
+          ? queued.amount
+          : intent?.amountReceived || intent?.amount || 0;
+      const currency =
+        queued?.currency !== undefined && queued.currency !== null
+          ? queued.currency.trim().toUpperCase()
+          : (intent?.currency ?? "BDT");
       const record: FakeRefundRecord = {
         refundId: `re_fake_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
         providerReference,
         idempotencyKey,
+        amount,
+        currency,
         status: queued?.status ?? "succeeded",
         failureReason: queued?.failureReason ?? null,
+        metadata: { ...(metadata ?? {}) },
       };
       this.refundsByIdempotencyKey.set(idempotencyKey, record);
       this.refundsById.set(record.refundId, record);
       return Promise.resolve({
         id: record.refundId,
         paymentIntentId: record.providerReference,
+        amount: queued?.amount === null ? null : record.amount,
+        currency: queued?.currency === null ? null : record.currency,
         status: record.status,
         failureReason: record.failureReason,
+        metadata: { ...record.metadata },
       });
     };
 
@@ -436,8 +471,11 @@ export class FakeStripeGateway implements PaymentGateway {
     return Promise.resolve({
       id: existing.refundId,
       paymentIntentId: existing.providerReference,
+      amount: existing.amount,
+      currency: existing.currency,
       status: existing.status,
       failureReason: existing.failureReason,
+      metadata: { ...existing.metadata },
     });
   }
 
@@ -448,9 +486,12 @@ export class FakeStripeGateway implements PaymentGateway {
   buildSignedRefundWebhookPayload(options: {
     type: "refund.updated" | "refund.failed" | "charge.refund.updated";
     refundId: string;
-    providerReference?: string;
+    providerReference?: string | null;
     status: CheckoutGatewayRefundStatus;
     failureReason?: string | null;
+    amount?: number | null;
+    currency?: string | null;
+    metadata?: Record<string, string>;
     eventId?: string;
     createdAt?: Date;
   }): { payload: string; signature: string; eventId: string } {
@@ -462,12 +503,41 @@ export class FakeStripeGateway implements PaymentGateway {
       (options.createdAt?.getTime() ?? Date.now()) / 1000,
     );
     const existing = this.refundsById.get(options.refundId);
-    if (existing) {
+    const hasTamperedField =
+      existing !== undefined &&
+      ((options.amount !== undefined && options.amount !== existing.amount) ||
+        (options.currency !== undefined &&
+          options.currency?.trim().toUpperCase() !== existing.currency) ||
+        (options.providerReference !== undefined &&
+          options.providerReference !== existing.providerReference));
+    if (existing && !hasTamperedField) {
       this.setRefundState(options.refundId, {
         status: options.status,
         failureReason: options.failureReason ?? null,
       });
     }
+
+    const paymentIntentId =
+      options.providerReference !== undefined
+        ? options.providerReference
+        : (existing?.providerReference ?? null);
+    const linkedIntent = paymentIntentId
+      ? this.intents.get(paymentIntentId)
+      : undefined;
+    const amount =
+      options.amount !== undefined
+        ? options.amount
+        : (existing?.amount ??
+          (linkedIntent
+            ? linkedIntent.amountReceived || linkedIntent.amount
+            : 0));
+    const currencyRaw =
+      options.currency !== undefined
+        ? options.currency
+        : (existing?.currency ?? linkedIntent?.currency ?? "BDT");
+    const currency =
+      typeof currencyRaw === "string" ? currencyRaw.toLowerCase() : null;
+    const metadata = options.metadata ?? existing?.metadata ?? {};
 
     const eventBody = {
       id: eventId,
@@ -479,11 +549,12 @@ export class FakeStripeGateway implements PaymentGateway {
         object: {
           id: options.refundId,
           object: "refund",
-          payment_intent:
-            options.providerReference ?? existing?.providerReference ?? null,
+          payment_intent: paymentIntentId,
+          amount,
+          currency,
           status: options.status,
           failure_reason: options.failureReason ?? undefined,
-          metadata: {},
+          metadata,
         },
       },
     };
@@ -666,14 +737,31 @@ export class FakeStripeGateway implements PaymentGateway {
         rawStatus === "canceled"
           ? rawStatus
           : "pending";
+      const metadata: Record<string, string> = {};
+      if (obj.metadata) {
+        for (const [key, value] of Object.entries(obj.metadata)) {
+          if (typeof value === "string") {
+            metadata[key] = value;
+          }
+        }
+      }
       refund = {
         id: obj.id,
         paymentIntentId:
           typeof obj.payment_intent === "string"
             ? obj.payment_intent
             : (obj.payment_intent?.id ?? null),
+        amount:
+          typeof obj.amount === "number" && Number.isInteger(obj.amount)
+            ? obj.amount
+            : null,
+        currency:
+          typeof obj.currency === "string" && obj.currency.trim().length > 0
+            ? obj.currency.trim().toUpperCase()
+            : null,
         status,
         failureReason: obj.failure_reason ?? null,
+        metadata,
       };
     }
 

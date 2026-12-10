@@ -911,6 +911,200 @@ describe("CheckoutClient component", () => {
       useGuestCartStore.getState().clearGuestCart();
     }
   });
+
+  it("disables Pay and blocks order creation when currency or country requote fails until a fresh quote succeeds (AC-5, AC-6)", async () => {
+    const user = userEvent.setup();
+    const completeAddress = {
+      fullName: "Nadia Rahman",
+      phone: "+8801711000000",
+      streetAddress: "House 12, Road 4",
+      city: "Dhaka",
+      countryCode: "BD",
+    };
+
+    const initialPayload = makePayload({ prefillAddress: completeAddress });
+    const baseLine = initialPayload.quote.lines[0];
+    if (!baseLine) {
+      throw new Error("Expected base checkout line");
+    }
+
+    const usdPayload = makePayload({
+      prefillAddress: completeAddress,
+      quote: {
+        currency: "USD",
+        countryCode: "BD",
+        lines: [{ ...baseLine, lineTotal: 22 }],
+        subtotal: 22,
+        shipping: { zoneName: "Domestic BD", amount: 2 },
+        total: 24,
+      },
+    });
+    const caUsdPayload = makePayload({
+      prefillAddress: completeAddress,
+      quote: {
+        currency: "USD",
+        countryCode: "CA",
+        lines: [{ ...baseLine, lineTotal: 22 }],
+        subtotal: 22,
+        shipping: { zoneName: "International", amount: 20 },
+        total: 42,
+      },
+    });
+
+    let usdQuoteAttempts = 0;
+    let caQuoteAttempts = 0;
+    const orderCreateRequests: Array<{
+      currency?: string;
+      expectedTotal?: number;
+    }> = [];
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      if (url.includes("/api/checkout/orders") && init?.method === "POST") {
+        const parsed =
+          typeof init.body === "string"
+            ? (JSON.parse(init.body) as {
+                currency?: string;
+                expectedTotal?: number;
+              })
+            : {};
+        orderCreateRequests.push(parsed);
+        return Promise.resolve(
+          jsonResponse({
+            data: {
+              orderNumber: "CP-261210-0001",
+              clientSecret: "fake_secret_usd",
+              currency: parsed.currency ?? "USD",
+              subtotal: 22,
+              shipping: 20,
+              total: 42,
+              expiresAt: "2026-12-10T16:00:00.000Z",
+            },
+          }),
+        );
+      }
+      if (url.includes("/api/checkout/test-events")) {
+        return Promise.resolve(jsonResponse({ received: true }));
+      }
+      if (url.includes("/api/checkout?")) {
+        const parsedUrl = new URL(url, "http://localhost");
+        const currency = parsedUrl.searchParams.get("currency");
+        const country = parsedUrl.searchParams.get("country");
+        if (currency === "USD" && country === "BD") {
+          usdQuoteAttempts += 1;
+          if (usdQuoteAttempts === 1) {
+            return Promise.resolve(
+              jsonResponse(
+                {
+                  error: {
+                    message: "Temporary currency requote outage",
+                    statusCode: 503,
+                  },
+                },
+                503,
+              ),
+            );
+          }
+          return Promise.resolve(jsonResponse({ data: usdPayload }));
+        }
+        if (currency === "USD" && country === "CA") {
+          caQuoteAttempts += 1;
+          if (caQuoteAttempts === 1) {
+            return Promise.resolve(
+              jsonResponse(
+                {
+                  error: {
+                    message: "Temporary country requote outage",
+                    statusCode: 503,
+                  },
+                },
+                503,
+              ),
+            );
+          }
+          return Promise.resolve(jsonResponse({ data: caUsdPayload }));
+        }
+      }
+      return Promise.resolve(jsonResponse({ data: initialPayload }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const view = render(
+      <CurrencyProvider currency="BDT">
+        <CheckoutClient
+          initialPayload={initialPayload}
+          effectivePaymentMode="fake"
+          stripePublishableKey={null}
+        />
+      </CurrencyProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: /Pay ৳1,970/ })).toBeEnabled();
+
+    // Switch active currency from BDT to USD; first requote fails -> Pay must stay disabled
+    view.rerender(
+      <CurrencyProvider currency="USD">
+        <CheckoutClient
+          initialPayload={initialPayload}
+          effectivePaymentMode="fake"
+          stripePublishableKey={null}
+        />
+      </CurrencyProvider>,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Temporary currency requote outage/,
+    );
+    const staleCurrencyPayButton = screen.getByRole("button", {
+      name: /Pay ৳1,970/,
+    });
+    expect(staleCurrencyPayButton).toBeDisabled();
+    await user.click(staleCurrencyPayButton);
+    expect(orderCreateRequests).toHaveLength(0);
+
+    // Retry succeeds -> USD quote loads and Pay enables
+    await user.click(screen.getByRole("button", { name: /Try again/i }));
+    const usdPayButton = await screen.findByRole("button", {
+      name: /Pay \$24\.00/,
+    });
+    await waitFor(() => {
+      expect(usdPayButton).toBeEnabled();
+    });
+
+    // Change country to CA; first requote fails -> Pay must stay disabled with stale BD quote
+    await user.selectOptions(screen.getByLabelText(/Country/), "CA");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Temporary country requote outage/,
+    );
+    const staleCountryPayButton = screen.getByRole("button", {
+      name: /Pay \$24\.00/,
+    });
+    expect(staleCountryPayButton).toBeDisabled();
+    await user.click(staleCountryPayButton);
+    expect(orderCreateRequests).toHaveLength(0);
+
+    // Retry succeeds -> CA USD quote loads and Pay submits the fresh USD total
+    await user.click(screen.getByRole("button", { name: /Try again/i }));
+    const caUsdPayButton = await screen.findByRole("button", {
+      name: /Pay \$42\.00/,
+    });
+    await waitFor(() => {
+      expect(caUsdPayButton).toBeEnabled();
+    });
+
+    await user.click(caUsdPayButton);
+    await waitFor(() => {
+      expect(orderCreateRequests).toEqual([
+        expect.objectContaining({ currency: "USD", expectedTotal: 42 }),
+      ]);
+    });
+  });
 });
 
 describe("OrderCompleteClient component (AC-15)", () => {

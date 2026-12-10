@@ -42,12 +42,31 @@ function toRefundSnapshot(refund: Stripe.Refund): RefundSnapshot {
     typeof refund.payment_intent === "string"
       ? refund.payment_intent
       : (refund.payment_intent?.id ?? null);
+  const amount =
+    typeof refund.amount === "number" && Number.isInteger(refund.amount)
+      ? refund.amount
+      : null;
+  const currency =
+    typeof refund.currency === "string" && refund.currency.trim().length > 0
+      ? normalizeStripeCurrency(refund.currency)
+      : null;
+  const metadata: Record<string, string> = {};
+  if (refund.metadata) {
+    for (const [key, value] of Object.entries(refund.metadata)) {
+      if (typeof value === "string") {
+        metadata[key] = value;
+      }
+    }
+  }
 
   return {
     id: refund.id,
     paymentIntentId,
+    amount,
+    currency,
     status: toGatewayRefundStatus(refund.status),
     failureReason: refund.failure_reason ?? null,
+    metadata,
   };
 }
 
@@ -181,10 +200,14 @@ export class StripePaymentGateway implements PaymentGateway {
   async refundPaymentIntent(
     providerReference: string,
     idempotencyKey: string,
+    metadata?: Record<string, string>,
   ): Promise<RefundSnapshot> {
     try {
       const refund = await this.stripe.refunds.create(
-        { payment_intent: providerReference },
+        {
+          payment_intent: providerReference,
+          ...(metadata ? { metadata } : {}),
+        },
         { idempotencyKey },
       );
       return toRefundSnapshot(refund);

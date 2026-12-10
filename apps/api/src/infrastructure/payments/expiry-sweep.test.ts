@@ -92,8 +92,65 @@ describe("startOrderExpirySweep (spec 0009 AC-13)", () => {
     await vi.advanceTimersByTimeAsync(EXPIRY_SWEEP_INTERVAL_MS);
     expect(findExpiredPendingOrderIds).toHaveBeenCalledTimes(3);
 
-    handle.stop();
+    await handle.stop();
     await vi.advanceTimersByTimeAsync(EXPIRY_SWEEP_INTERVAL_MS * 3);
     expect(findExpiredPendingOrderIds).toHaveBeenCalledTimes(3);
+  });
+
+  it("waits for an active blocked tick to finish when stop() is called and prevents further ticks", async () => {
+    let releaseBlockedTick: (() => void) | null = null;
+    let tickFinished = false;
+
+    const findExpiredPendingOrderIds = vi.fn(
+      () =>
+        new Promise<string[]>((resolve) => {
+          releaseBlockedTick = () => {
+            tickFinished = true;
+            resolve([]);
+          };
+        }),
+    );
+
+    const logger = makeLogger();
+    const deps: ConfirmPaymentDependencies = {
+      checkout: {
+        findExpiredPendingOrderIds,
+      } as unknown as CheckoutRepository,
+      gateway: {} as PaymentGateway,
+      clock: { now: () => new Date("2026-12-01T10:00:00.000Z") },
+      logger,
+    };
+
+    const handle = startOrderExpirySweep(deps, EXPIRY_SWEEP_INTERVAL_MS);
+
+    // Start one tick and leave it blocked in flight
+    await vi.advanceTimersByTimeAsync(EXPIRY_SWEEP_INTERVAL_MS);
+    expect(findExpiredPendingOrderIds).toHaveBeenCalledTimes(1);
+    expect(tickFinished).toBe(false);
+
+    // stop() must wait for the blocked tick rather than resolving immediately
+    let stopResolved = false;
+    const stopPromise = handle.stop().then(() => {
+      stopResolved = true;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(stopResolved).toBe(false);
+
+    // Unblock the tick and confirm stop() resolves cleanly after it completes
+    const release = releaseBlockedTick as (() => void) | null;
+    if (!release) {
+      throw new Error("Expected blocked tick resolver");
+    }
+    release();
+    await stopPromise;
+    expect(tickFinished).toBe(true);
+    expect(stopResolved).toBe(true);
+
+    // Subsequent intervals never start another tick and repeated stop() resolves
+    await vi.advanceTimersByTimeAsync(EXPIRY_SWEEP_INTERVAL_MS * 3);
+    expect(findExpiredPendingOrderIds).toHaveBeenCalledTimes(1);
+    await handle.stop();
   });
 });

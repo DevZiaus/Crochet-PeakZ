@@ -1,7 +1,9 @@
 import type { CheckoutOrderStatusDto } from "@crochet-peakz/shared";
 import {
+  isMatchingFullOrderRefund,
   mapGatewayRefundStatus,
   resolveCancelReasonForStripeCanceled,
+  toMinorUnits,
 } from "../../domain/checkout/index.js";
 import { confirmPayment } from "./confirm-payment.js";
 import { orderNotFoundError } from "./errors.js";
@@ -169,30 +171,65 @@ export async function getCheckoutOrderStatus(
         const refund = await deps.gateway.retrieveRefund(
           pendingRefundPayment.refundId,
         );
-        const refundStatus = mapGatewayRefundStatus(refund.status);
-        const updated = await deps.checkout.recordLateSuccessRefundState({
-          orderId: order.id,
-          providerReference: pendingRefundPayment.providerReference,
-          refundId: refund.id,
-          refundStatus,
-          refundFailureReason: refund.failureReason,
-          now: deps.clock.now(),
-        });
-        order = updated.order;
-        if (refundStatus === "FAILED" || refundStatus === "CANCELED") {
-          deps.logger.error("checkout.reconcile_refund_failed", {
+        const expectedAmountMinor = toMinorUnits(order.totalAmount);
+        if (
+          refund.id !== pendingRefundPayment.refundId ||
+          !isMatchingFullOrderRefund({
+            refundPaymentIntentId: refund.paymentIntentId,
+            expectedProviderReference: pendingRefundPayment.providerReference,
+            refundAmountMinor: refund.amount,
+            expectedAmountMinor,
+            refundCurrency: refund.currency,
+            expectedCurrency: order.currency,
+          })
+        ) {
+          const updated = await deps.checkout.recordLateSuccessRefundState({
+            orderId: order.id,
+            providerReference: pendingRefundPayment.providerReference,
+            refundId: pendingRefundPayment.refundId,
+            refundStatus: "FAILED",
+            refundFailureReason: "refund_amount_or_currency_mismatch",
+            now: deps.clock.now(),
+          });
+          order = updated.order;
+          deps.logger.error("checkout.reconcile_refund_mismatch", {
             orderNumber: order.orderNumber,
             paymentIntentId: pendingRefundPayment.providerReference,
+            trackedRefundId: pendingRefundPayment.refundId,
+            refundId: refund.id,
+            refundPaymentIntentId: refund.paymentIntentId,
+            expectedAmountMinor,
+            receivedAmountMinor: refund.amount,
+            expectedCurrency: order.currency,
+            receivedCurrency: refund.currency,
+            applied: updated.applied,
+          });
+        } else {
+          const refundStatus = mapGatewayRefundStatus(refund.status);
+          const updated = await deps.checkout.recordLateSuccessRefundState({
+            orderId: order.id,
+            providerReference: pendingRefundPayment.providerReference,
             refundId: refund.id,
             refundStatus,
-            failureReason: refund.failureReason,
+            refundFailureReason: refund.failureReason,
+            now: deps.clock.now(),
           });
-        } else if (refundStatus === "SUCCEEDED") {
-          deps.logger.info("checkout.reconcile_refund_succeeded", {
-            orderNumber: order.orderNumber,
-            paymentIntentId: pendingRefundPayment.providerReference,
-            refundId: refund.id,
-          });
+          order = updated.order;
+          if (refundStatus === "FAILED" || refundStatus === "CANCELED") {
+            deps.logger.error("checkout.reconcile_refund_failed", {
+              orderNumber: order.orderNumber,
+              paymentIntentId: pendingRefundPayment.providerReference,
+              refundId: refund.id,
+              refundStatus,
+              failureReason: refund.failureReason,
+            });
+          } else if (refundStatus === "SUCCEEDED") {
+            deps.logger.info("checkout.reconcile_refund_succeeded", {
+              orderNumber: order.orderNumber,
+              paymentIntentId: pendingRefundPayment.providerReference,
+              refundId: refund.id,
+            });
+          }
         }
       } catch (error) {
         deps.logger.warn("checkout.status_refund_reconcile_failed", {

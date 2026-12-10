@@ -1,4 +1,6 @@
 import {
+  CHECKOUT_LATE_SUCCESS_REFUND_SOURCE,
+  isMatchingFullOrderRefund,
   mapGatewayRefundStatus,
   toMinorUnits,
 } from "../../domain/checkout/index.js";
@@ -118,7 +120,56 @@ export async function confirmPayment(
       : await deps.gateway.refundPaymentIntent(
           input.providerReference,
           idempotencyKey,
+          {
+            checkoutRefundSource: CHECKOUT_LATE_SUCCESS_REFUND_SOURCE,
+            orderId: txResult.order.id,
+            orderNumber: txResult.order.orderNumber,
+          },
         );
+    if (
+      (existingPayment?.refundId && refund.id !== existingPayment.refundId) ||
+      !isMatchingFullOrderRefund({
+        refundPaymentIntentId: refund.paymentIntentId,
+        expectedProviderReference: input.providerReference,
+        refundAmountMinor: refund.amount,
+        expectedAmountMinor,
+        refundCurrency: refund.currency,
+        expectedCurrency: txResult.order.currency,
+      })
+    ) {
+      const failureReason = "refund_amount_or_currency_mismatch";
+      const persistedRefundId = existingPayment?.refundId ?? refund.id;
+      const persisted = await deps.checkout.recordLateSuccessRefundState({
+        orderId: txResult.order.id,
+        providerReference: input.providerReference,
+        refundId: persistedRefundId,
+        refundStatus: "FAILED",
+        refundFailureReason: failureReason,
+        now: deps.clock.now(),
+      });
+      deps.logger.error("checkout.late_success_refund_mismatch", {
+        orderNumber: persisted.order.orderNumber,
+        paymentIntentId: input.providerReference,
+        trackedRefundId: existingPayment?.refundId ?? null,
+        refundId: refund.id,
+        refundPaymentIntentId: refund.paymentIntentId,
+        expectedAmountMinor,
+        receivedAmountMinor: refund.amount,
+        expectedCurrency: txResult.order.currency,
+        receivedCurrency: refund.currency,
+        reason: txResult.reason,
+        source: input.source,
+        applied: persisted.applied,
+      });
+      return {
+        outcome: "REFUND_FAILED",
+        order: persisted.order,
+        reason: txResult.reason,
+        refundId: persistedRefundId,
+        failureReason,
+      };
+    }
+
     const refundStatus = mapGatewayRefundStatus(refund.status);
     const persisted = await deps.checkout.recordLateSuccessRefundState({
       orderId: txResult.order.id,

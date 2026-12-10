@@ -102,7 +102,12 @@ export async function expireSingleOrder(
     );
 
     if (intent.status === "succeeded") {
-      return handleSucceededIntentDuringExpiry(deps, order, intent, now);
+      return handleSucceededIntentDuringExpiry(
+        deps,
+        order,
+        intent,
+        deps.clock.now(),
+      );
     }
 
     if (intent.status === "processing") {
