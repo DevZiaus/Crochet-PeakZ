@@ -70,6 +70,42 @@ function toRefundSnapshot(refund: Stripe.Refund): RefundSnapshot {
   };
 }
 
+function toPaymentMethodId(
+  paymentMethod: Stripe.PaymentMethod | string | null | undefined,
+): string | null {
+  if (typeof paymentMethod === "string") {
+    return paymentMethod.length > 0 ? paymentMethod : null;
+  }
+  return paymentMethod?.id ?? null;
+}
+
+/**
+ * Builds a stable fingerprint for a failed PaymentIntent attempt from fields
+ * Stripe actually exposes. The charge ID and request log URL are unique per
+ * attempt, so either one distinguishes a fresh decline after a retry from the
+ * decline the retry cleared. The payment method plus error code is a weaker
+ * fallback for failures that carry neither.
+ */
+function toFailureFingerprint(
+  lastError: Stripe.PaymentIntent.LastPaymentError,
+): string | null {
+  if (typeof lastError.charge === "string" && lastError.charge.length > 0) {
+    return `charge:${lastError.charge}`;
+  }
+  if (
+    typeof lastError.request_log_url === "string" &&
+    lastError.request_log_url.length > 0
+  ) {
+    return `request:${lastError.request_log_url}`;
+  }
+  const paymentMethodId = toPaymentMethodId(lastError.payment_method);
+  if (!paymentMethodId) {
+    return null;
+  }
+  const code = lastError.decline_code ?? lastError.code ?? "unknown";
+  return `method:${paymentMethodId}:${code}`;
+}
+
 function toPaymentIntentSnapshot(
   intent: Stripe.PaymentIntent,
 ): PaymentIntentSnapshot {
@@ -85,6 +121,9 @@ function toPaymentIntentSnapshot(
     ? {
         code: lastError.decline_code ?? lastError.code ?? null,
         message: lastError.message ?? "Your card could not be charged",
+        chargeId:
+          typeof lastError.charge === "string" ? lastError.charge : null,
+        fingerprint: toFailureFingerprint(lastError),
       }
     : null;
 
@@ -104,7 +143,16 @@ function toPaymentIntentSnapshot(
 export interface StripePaymentGatewayOptions {
   httpClient?: Stripe.StripeConfig["httpClient"];
   maxNetworkRetries?: number;
+  /** Per request timeout in milliseconds (defaults to {@link STRIPE_REQUEST_TIMEOUT_MS}). */
+  timeoutMs?: number;
 }
+
+/**
+ * Per request Stripe SDK timeout. Kept well inside the deployment runtime
+ * contract's 10 second shutdown maximum (`docs/specs/0004-platform-agnostic-deployment`)
+ * so a draining expiry tick never outlives the force exit timer.
+ */
+export const STRIPE_REQUEST_TIMEOUT_MS = 4_000;
 
 /**
  * Stripe SDK adapter implementing the checkout `PaymentGateway` port.
@@ -122,13 +170,14 @@ export class StripePaymentGateway implements PaymentGateway {
   ) {
     const config: Stripe.StripeConfig = {
       apiVersion: PINNED_STRIPE_API_VERSION,
+      timeout: options?.timeoutMs ?? STRIPE_REQUEST_TIMEOUT_MS,
     };
     if (options?.httpClient) {
       config.httpClient = options.httpClient;
     }
-    if (options?.maxNetworkRetries !== undefined) {
-      config.maxNetworkRetries = options.maxNetworkRetries;
-    }
+    // No automatic retries: one SDK call must fit the shutdown budget, and the
+    // expiry sweep and webhook retries already provide the retry behavior.
+    config.maxNetworkRetries = options?.maxNetworkRetries ?? 0;
     this.stripe = new Stripe(secretKey, config);
     this.webhookSecret = webhookSecret;
   }

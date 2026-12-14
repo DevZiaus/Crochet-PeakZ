@@ -525,6 +525,8 @@ describe("StripePaymentGateway", () => {
     expect(retrievedIntent.lastPaymentError).toEqual({
       code: "insufficient_funds",
       message: "Your card has insufficient funds.",
+      chargeId: null,
+      fingerprint: null,
     });
 
     const { gateway: errorGateway } = makeStubGateway(() =>

@@ -1304,6 +1304,8 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       lastPaymentError: {
         code: "insufficient_funds",
         message: "Insufficient funds.",
+        chargeId: null,
+        fingerprint: null,
       },
     });
     const statusFailRes = await fetch(
@@ -2945,6 +2947,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
           expiresAt: new Date(sweepNow.getTime() + 30 * 60_000),
           notes: "Renewed before sweep cancel",
           now: sweepNow,
+          staleFailureFingerprint: null,
         });
         expect(renewed.outcome).toBe("REUSED");
       }
@@ -3029,6 +3032,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
           expiresAt: new Date(sweepNow.getTime() + 30 * 60_000),
           notes: "Renewed during Stripe cancel",
           now: sweepNow,
+          staleFailureFingerprint: null,
         });
         expect(renewed.outcome).toBe("REUSED");
       }
@@ -3333,6 +3337,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       expiresAt: new Date(Date.now() + 30 * 60_000),
       notes: null,
       now: retryAt,
+      staleFailureFingerprint: null,
     });
     expect(reused.outcome).toBe("REUSED");
 
@@ -3364,6 +3369,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       expiresAt: new Date(Date.now() + 30 * 60_000),
       notes: null,
       now: secondRetryAt,
+      staleFailureFingerprint: null,
     });
     expect(reusedAgain.outcome).toBe("REUSED");
 
@@ -4083,6 +4089,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
           expiresAt: new Date("2026-12-01T11:05:00.000Z"),
           notes: null,
           now: currentNow,
+          staleFailureFingerprint: null,
         });
         expect(reuseResult.outcome).toBe("REUSED");
       }

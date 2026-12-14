@@ -110,11 +110,29 @@ export async function getCheckoutOrderStatus(
           intent.status === "requires_payment_method" &&
           intent.lastPaymentError
         ) {
+          // Stripe keeps `last_payment_error` from the previous attempt after a
+          // retry resets the intent to `requires_payment_method`. The payment row
+          // stores the fingerprint of the decline that retry cleared, so the
+          // error is only stale when its fingerprint matches. Any other error is
+          // a fresh decline and must be recorded even if the failure webhook is
+          // delayed or missed.
+          const currentFingerprint = intent.lastPaymentError.fingerprint;
+          const alreadyRecorded =
+            currentFingerprint !== null
+              ? latestPayment.failureFingerprint === currentFingerprint
+              : latestPayment.status === "FAILED" &&
+                latestPayment.failureCode === intent.lastPaymentError.code &&
+                latestPayment.failureMessage ===
+                  intent.lastPaymentError.message;
+          if (alreadyRecorded) {
+            return toOrderStatusDto(order);
+          }
           const updated = await deps.checkout.recordPaymentFailure({
             providerReference: intent.id,
             failureCode: intent.lastPaymentError.code,
             failureMessage: intent.lastPaymentError.message,
             eventCreatedAt: now,
+            failureFingerprint: currentFingerprint,
           });
           if (updated) {
             deps.logger.info("checkout.reconcile_payment_failed", {

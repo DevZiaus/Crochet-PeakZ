@@ -25,7 +25,7 @@ export function startOrderExpirySweep(
 
   const runTick = async (): Promise<void> => {
     try {
-      await expireStaleOrdersBatch(deps);
+      await expireStaleOrdersBatch(deps, undefined, () => stopped);
     } catch (error) {
       deps.logger.error("checkout.expiry_sweep_tick_failed", {
         error: error instanceof Error ? error.message : String(error),

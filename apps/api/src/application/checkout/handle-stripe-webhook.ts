@@ -94,6 +94,7 @@ export async function handleStripeWebhook(
       failureMessage:
         intent.lastPaymentError?.message ?? "Your card could not be charged",
       eventCreatedAt: event.createdAt,
+      failureFingerprint: intent.lastPaymentError?.fingerprint ?? null,
     });
 
     deps.logger.info("checkout.webhook_payment_failed", {

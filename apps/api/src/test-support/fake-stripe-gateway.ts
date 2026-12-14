@@ -18,6 +18,24 @@ import type { CheckoutGatewayRefundStatus } from "../domain/checkout/index.js";
 export const FAKE_STRIPE_WEBHOOK_SECRET =
   "whsec_fake_crochet_peakz_local_test_secret";
 
+function toFailureFingerprint(input: {
+  chargeId: string | null;
+  requestLogUrl: string | null;
+  paymentMethodId: string | null;
+  code: string;
+}): string | null {
+  if (input.chargeId) {
+    return `charge:${input.chargeId}`;
+  }
+  if (input.requestLogUrl) {
+    return `request:${input.requestLogUrl}`;
+  }
+  if (input.paymentMethodId) {
+    return `method:${input.paymentMethodId}:${input.code}`;
+  }
+  return null;
+}
+
 /** Recorded refund entry inside `FakeStripeGateway`. */
 export interface FakeRefundRecord {
   refundId: string;
@@ -583,6 +601,12 @@ export class FakeStripeGateway implements PaymentGateway {
     metadata?: Record<string, string>;
     failureCode?: string | null;
     failureMessage?: string;
+    /** Stripe charge ID to stamp on the failed attempt. */
+    failureChargeId?: string | null;
+    /** Stripe request log URL to stamp on the failed attempt. */
+    failureRequestLogUrl?: string | null;
+    /** Stripe payment method ID to stamp on the failed attempt. */
+    failurePaymentMethodId?: string | null;
     statusOverride?: PaymentIntentStatus;
   }): { payload: string; signature: string; eventId: string } {
     this.eventSequence += 1;
@@ -627,15 +651,31 @@ export class FakeStripeGateway implements PaymentGateway {
       status = options.statusOverride ?? "requires_payment_method";
       const code = options.failureCode ?? "card_declined";
       const message = options.failureMessage ?? "Your card was declined.";
+      const chargeId = options.failureChargeId ?? null;
+      const requestLogUrl = options.failureRequestLogUrl ?? null;
+      const paymentMethodId = options.failurePaymentMethodId ?? null;
       lastPaymentError = {
         decline_code: code,
         code,
         message,
+        ...(chargeId ? { charge: chargeId } : {}),
+        ...(requestLogUrl ? { request_log_url: requestLogUrl } : {}),
+        ...(paymentMethodId ? { payment_method: paymentMethodId } : {}),
       };
       if (existing) {
         this.setIntentState(existing.id, {
           status: "requires_payment_method",
-          lastPaymentError: { code, message },
+          lastPaymentError: {
+            code,
+            message,
+            chargeId,
+            fingerprint: toFailureFingerprint({
+              chargeId,
+              requestLogUrl,
+              paymentMethodId,
+              code,
+            }),
+          },
         });
       }
     } else if (options.type === "payment_intent.canceled") {
@@ -713,10 +753,30 @@ export class FakeStripeGateway implements PaymentGateway {
         currency: obj.currency.trim().toUpperCase(),
         metadata,
         lastPaymentError: err
-          ? {
-              code: err.decline_code ?? err.code ?? null,
-              message: err.message ?? "Your card could not be charged",
-            }
+          ? (() => {
+              const code = err.decline_code ?? err.code ?? null;
+              const chargeId =
+                typeof err.charge === "string" ? err.charge : null;
+              const requestLogUrl =
+                typeof err.request_log_url === "string"
+                  ? err.request_log_url
+                  : null;
+              const paymentMethodId =
+                typeof err.payment_method === "string"
+                  ? err.payment_method
+                  : (err.payment_method?.id ?? null);
+              return {
+                code,
+                message: err.message ?? "Your card could not be charged",
+                chargeId,
+                fingerprint: toFailureFingerprint({
+                  chargeId,
+                  requestLogUrl,
+                  paymentMethodId,
+                  code: code ?? "unknown",
+                }),
+              };
+            })()
           : null,
       };
     }

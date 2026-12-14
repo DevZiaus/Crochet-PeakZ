@@ -46,6 +46,15 @@ import type { PaymentGateway } from "./application/checkout/ports.js";
 dotenv.config({ quiet: true });
 
 /**
+ * Hard limit for graceful shutdown before forcing exit. The deployment runtime
+ * contract allows a 10 second maximum, matching Docker's default stop timeout,
+ * so force exit sits just inside it. The expiry sweep stops between Stripe
+ * calls and each Stripe request is capped at 4 seconds with no SDK retries, so
+ * a draining tick finishes well within this budget.
+ */
+const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 9_000;
+
+/**
  * Registers SIGTERM/SIGINT handlers so containers and process managers can
  * stop the API without dropping in-flight requests, active expiry ticks, or
  * leaking DB connections.
@@ -70,10 +79,13 @@ function installShutdownHandlers(
     console.log(`[API] ${signal} received, shutting down gracefully`);
     const sweepStopped = expirySweep?.stop() ?? Promise.resolve();
 
+    // The runtime contract allows a 10 second maximum, matching Docker's default
+    // stop timeout. Stopping between Stripe calls keeps a draining sweep inside
+    // it.
     const forceExit = setTimeout(() => {
       console.error("[API] Graceful shutdown timed out, forcing exit");
       process.exit(1);
-    }, 10_000);
+    }, GRACEFUL_SHUTDOWN_TIMEOUT_MS);
     forceExit.unref();
 
     const serverClosed = new Promise<void>((resolve) => {

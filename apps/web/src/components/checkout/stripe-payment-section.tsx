@@ -11,6 +11,7 @@ import { loadStripe } from "@stripe/stripe-js/pure";
 import type { Stripe, StripeElementsOptionsMode } from "@stripe/stripe-js";
 import { useTheme } from "next-themes";
 import { AlertCircle, Loader2, Lock } from "lucide-react";
+import { toMinorUnits } from "@crochet-peakz/shared";
 import type {
   CheckoutOrderCreateResponseDto,
   CurrencyCode,
@@ -70,7 +71,10 @@ export interface StripePaymentSectionProps {
   currency: CurrencyCode;
   payLabel: string;
   disabled: boolean;
+  /** Quote signature to confirm before paying, recomputed from current state. */
+  beforeSubmitSignature?: () => string;
   onBeforeSubmit: () => boolean;
+  onSubmissionStateChange?: (submitting: boolean) => void;
   onCreateOrder: () => Promise<CheckoutOrderCreateResponseDto | null>;
   onConfirmedWithoutRedirect: (orderNumber: string) => void;
 }
@@ -81,7 +85,9 @@ interface InnerStripePaymentFormProps {
   payLabel: string;
   disabled: boolean;
   isDark: boolean;
+  beforeSubmitSignature?: () => string;
   onBeforeSubmit: () => boolean;
+  onSubmissionStateChange?: (submitting: boolean) => void;
   onCreateOrder: () => Promise<CheckoutOrderCreateResponseDto | null>;
   onConfirmedWithoutRedirect: (orderNumber: string) => void;
   onLoadError: () => void;
@@ -93,7 +99,9 @@ function InnerStripePaymentForm({
   payLabel,
   disabled,
   isDark,
+  beforeSubmitSignature,
   onBeforeSubmit,
+  onSubmissionStateChange,
   onCreateOrder,
   onConfirmedWithoutRedirect,
   onLoadError,
@@ -108,8 +116,26 @@ function InnerStripePaymentForm({
   >(null);
   const [updateRetryCount, setUpdateRetryCount] = useState(0);
   const lastSyncedRef = useRef<string>("");
+  // Marks the update currently in flight as superseded without cancelling it.
+  // The cancelled update may still apply in Stripe, so the effect re-runs and
+  // dispatches the target state once more (A then B then A ends on A).
+  const invalidatedSyncRef = useRef(false);
+  const submittingRef = useRef(false);
 
   const signature = `${String(amountMinor)}:${currency}:${String(isDark)}`;
+  // Amount and currency only; the caller's quote signature uses this same shape
+  // so a drift is caught without failing on a theme change.
+  const quoteStamp = `${String(amountMinor)}:${currency}`;
+  // Latest quote stamp from props. Read after each await in `handlePay` so a
+  // prop change during submission is never mistaken for the stamp we started
+  // with.
+  const latestQuoteStampRef = useRef(quoteStamp);
+  useEffect(() => {
+    latestQuoteStampRef.current = quoteStamp;
+  }, [quoteStamp]);
+  // Stamp of the last successful Elements update. A submit may only confirm
+  // when Elements is synced to the quote it started with.
+  const syncedQuoteStampRef = useRef<string | null>(null);
   const updateFailed = updateFailedSignature === signature;
   const elementsSynced = elements !== null && syncedSignature === signature;
   const payDisabled =
@@ -119,7 +145,13 @@ function InnerStripePaymentForm({
     if (!elements) {
       return;
     }
-    if (lastSyncedRef.current === signature) {
+    if (submittingRef.current) {
+      // Never mutate Stripe Elements while confirmation is in flight.
+      return;
+    }
+    const superseded = invalidatedSyncRef.current;
+    invalidatedSyncRef.current = false;
+    if (!superseded && lastSyncedRef.current === signature) {
       return;
     }
     let cancelled = false;
@@ -135,11 +167,22 @@ function InnerStripePaymentForm({
       })
       .then(
         () => {
-          if (!cancelled) {
-            lastSyncedRef.current = signature;
-            setSyncedSignature(signature);
-            setUpdateFailedSignature(null);
+          if (cancelled) {
+            // A newer update superseded this one, but it may still land in
+            // Stripe, so replay the latest desired state.
+            invalidatedSyncRef.current = true;
+            syncedQuoteStampRef.current = null;
+            setSyncedSignature((current) =>
+              current === signature ? `${signature}:stale` : current,
+            );
+            lastSyncedRef.current = `${signature}:replayed`;
+            setUpdateRetryCount((count) => count + 1);
+            return;
           }
+          lastSyncedRef.current = signature;
+          syncedQuoteStampRef.current = quoteStamp;
+          setSyncedSignature(signature);
+          setUpdateFailedSignature(null);
         },
         () => {
           if (!cancelled) {
@@ -151,7 +194,16 @@ function InnerStripePaymentForm({
     return () => {
       cancelled = true;
     };
-  }, [amountMinor, currency, elements, isDark, signature, updateRetryCount]);
+  }, [
+    amountMinor,
+    currency,
+    elements,
+    isDark,
+    quoteStamp,
+    signature,
+    submitting,
+    updateRetryCount,
+  ]);
 
   function handleRetryUpdate(): void {
     setUpdateFailedSignature(null);
@@ -170,6 +222,16 @@ function InnerStripePaymentForm({
 
     setPaymentError(null);
 
+    if (
+      beforeSubmitSignature !== undefined &&
+      beforeSubmitSignature() !== quoteStamp
+    ) {
+      setPaymentError(
+        "Your order total changed. Check the new total, then press Pay again.",
+      );
+      return;
+    }
+
     if (!onBeforeSubmit()) {
       return;
     }
@@ -179,7 +241,13 @@ function InnerStripePaymentForm({
       return;
     }
 
+    const initialQuoteStamp = quoteStamp;
+    const initialCurrency = currency;
+    const initialAmountMinor = amountMinor;
+
+    submittingRef.current = true;
     setSubmitting(true);
+    onSubmissionStateChange?.(true);
     try {
       const submitResult = await elements.submit();
       if (submitResult.error) {
@@ -190,8 +258,35 @@ function InnerStripePaymentForm({
         return;
       }
 
+      // Do not create an order for a quote that moved while Elements was
+      // collecting the payment details.
+      if (
+        latestQuoteStampRef.current !== initialQuoteStamp ||
+        syncedQuoteStampRef.current !== initialQuoteStamp
+      ) {
+        setPaymentError(
+          "Your order total changed. Check the new total, then press Pay again.",
+        );
+        return;
+      }
+
       const created = await onCreateOrder();
       if (!created) {
+        return;
+      }
+
+      // A quote change during order creation makes the created client secret
+      // unsafe to confirm against. The order is left pending and a later
+      // attempt replaces it.
+      if (
+        latestQuoteStampRef.current !== initialQuoteStamp ||
+        syncedQuoteStampRef.current !== initialQuoteStamp ||
+        created.currency !== initialCurrency ||
+        toMinorUnits(created.total) !== initialAmountMinor
+      ) {
+        setPaymentError(
+          "Your order total changed. Check the new total, then press Pay again.",
+        );
         return;
       }
 
@@ -220,7 +315,9 @@ function InnerStripePaymentForm({
         "We could not complete your payment right now. Please try again.",
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
+      onSubmissionStateChange?.(false);
     }
   }
 
@@ -306,7 +403,9 @@ export function StripePaymentSection({
   currency,
   payLabel,
   disabled,
+  beforeSubmitSignature,
   onBeforeSubmit,
+  onSubmissionStateChange,
   onCreateOrder,
   onConfirmedWithoutRedirect,
 }: StripePaymentSectionProps) {
@@ -411,7 +510,9 @@ export function StripePaymentSection({
         payLabel={payLabel}
         disabled={disabled}
         isDark={isDark}
+        beforeSubmitSignature={beforeSubmitSignature}
         onBeforeSubmit={onBeforeSubmit}
+        onSubmissionStateChange={onSubmissionStateChange}
         onCreateOrder={onCreateOrder}
         onConfirmedWithoutRedirect={onConfirmedWithoutRedirect}
         onLoadError={() => {

@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   CheckoutOrderCreateResponseDto,
@@ -124,6 +124,14 @@ vi.mock("@stripe/react-stripe-js", () => ({
   },
 }));
 
+/** Counts the checkout quote requests the page sent to the API. */
+function checkoutQuoteFetches(mock: { mock: { calls: unknown[][] } }): number {
+  return mock.mock.calls.filter(([input]) => {
+    const url = String(input);
+    return url.includes("/api/checkout") && !url.includes("/orders");
+  }).length;
+}
+
 function makeCreatedOrder(): CheckoutOrderCreateResponseDto {
   return {
     orderNumber: "CP-261206-0001",
@@ -216,6 +224,77 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
     });
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Pay $42.00" })).toBeEnabled();
+    });
+  });
+
+  it("does not create or confirm an order when the quote changes during Elements submit", async () => {
+    const user = userEvent.setup();
+    let resolveSubmit!: () => void;
+    const pendingSubmit = new Promise<{ error?: { message?: string } }>(
+      (resolve) => {
+        resolveSubmit = () => {
+          resolve({});
+        };
+      },
+    );
+    mockElementsSubmit.mockImplementation(() => pendingSubmit);
+
+    const onBeforeSubmit = vi.fn(() => true);
+    const onCreateOrder = vi.fn(() => Promise.resolve(makeCreatedOrder()));
+    const onConfirmedWithoutRedirect = vi.fn();
+
+    const { rerender } = render(
+      <StripePaymentSection
+        publishableKey="pk_test_checkout_section"
+        amountMinor={197000}
+        currency="BDT"
+        payLabel="Pay ৳1,970.00"
+        disabled={false}
+        onBeforeSubmit={onBeforeSubmit}
+        onCreateOrder={onCreateOrder}
+        onConfirmedWithoutRedirect={onConfirmedWithoutRedirect}
+      />,
+    );
+
+    const payButton = screen.getByRole("button", { name: "Pay ৳1,970.00" });
+    await waitFor(() => {
+      expect(payButton).toBeEnabled();
+    });
+
+    await user.click(payButton);
+    await waitFor(() => {
+      expect(mockElementsSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    // The quote moves while Elements is still collecting payment details.
+    rerender(
+      <StripePaymentSection
+        publishableKey="pk_test_checkout_section"
+        amountMinor={430000}
+        currency="BDT"
+        payLabel="Pay ৳4,300.00"
+        disabled={false}
+        onBeforeSubmit={onBeforeSubmit}
+        onCreateOrder={onCreateOrder}
+        onConfirmedWithoutRedirect={onConfirmedWithoutRedirect}
+      />,
+    );
+
+    await act(async () => {
+      resolveSubmit();
+      await pendingSubmit;
+    });
+
+    expect(
+      await screen.findByText(/Your order total changed/),
+    ).toBeInTheDocument();
+    expect(onCreateOrder).not.toHaveBeenCalled();
+    expect(mockConfirmPayment).not.toHaveBeenCalled();
+    expect(onConfirmedWithoutRedirect).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(mockElementsUpdate).toHaveBeenLastCalledWith(
+        expect.objectContaining({ amount: 430000, currency: "bdt" }),
+      );
     });
   });
 
@@ -343,6 +422,7 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
       quote: {
         ...bdtPayload.quote,
         currency: "USD",
+        countryCode: "US",
         lines: bdtPayload.quote.lines.map((line) => ({
           ...line,
           lineTotal: 22,
@@ -495,6 +575,288 @@ describe("StripePaymentSection component (AC-6, AC-7, AC-11, AC-18)", () => {
       ).toBeEnabled();
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("reapplies the latest Elements state after an A to B to A reversal while that update is still in flight", async () => {
+    let resolveUpdateB!: () => void;
+    const pendingUpdateB = new Promise<void>((resolve) => {
+      resolveUpdateB = resolve;
+    });
+
+    mockElementsUpdate.mockReset();
+    mockElementsUpdate.mockReturnValueOnce(Promise.resolve());
+    mockElementsUpdate
+      .mockReturnValueOnce(pendingUpdateB)
+      .mockReturnValue(Promise.resolve());
+
+    const { rerender } = render(
+      <StripePaymentSection
+        publishableKey="pk_test_reversal"
+        amountMinor={197000}
+        currency="BDT"
+        payLabel="Pay ৳1,970.00"
+        disabled={false}
+        onBeforeSubmit={() => true}
+        onCreateOrder={() => Promise.resolve(makeCreatedOrder())}
+        onConfirmedWithoutRedirect={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Pay ৳1,970.00" }),
+      ).toBeEnabled();
+    });
+
+    // A -> B: the B update is left in flight.
+    rerender(
+      <StripePaymentSection
+        publishableKey="pk_test_reversal"
+        amountMinor={2400}
+        currency="USD"
+        payLabel="Pay $24.00"
+        disabled={false}
+        onBeforeSubmit={() => true}
+        onCreateOrder={() => Promise.resolve(makeCreatedOrder())}
+        onConfirmedWithoutRedirect={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(mockElementsUpdate).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Pay $24.00" })).toBeDisabled();
+    });
+
+    // B -> A while B is still in flight.
+    rerender(
+      <StripePaymentSection
+        publishableKey="pk_test_reversal"
+        amountMinor={197000}
+        currency="BDT"
+        payLabel="Pay ৳1,970.00"
+        disabled={false}
+        onBeforeSubmit={() => true}
+        onCreateOrder={() => Promise.resolve(makeCreatedOrder())}
+        onConfirmedWithoutRedirect={vi.fn()}
+      />,
+    );
+    // Elements stays on A, so Pay A must not wait for the superseded B update.
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Pay ৳1,970.00" }),
+      ).toBeEnabled();
+    });
+
+    // Stripe applies B after the user already pointed Elements back at A.
+    resolveUpdateB();
+
+    await waitFor(() => {
+      expect(mockElementsUpdate).toHaveBeenCalledTimes(3);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Pay ৳1,970.00" }),
+      ).toBeEnabled();
+    });
+    expect(mockElementsUpdate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ amount: 197000, currency: "bdt" }),
+    );
+  });
+
+  it("keeps quote, Stripe Elements and the Pay label in step across a country change", async () => {
+    let resolveSubmit!: () => void;
+    const pendingSubmit = new Promise<{ error?: { message?: string } }>(
+      (resolve) => {
+        resolveSubmit = () => {
+          resolve({});
+        };
+      },
+    );
+    const bdtPayload: CheckoutPayloadDto = {
+      context: {
+        email: "nadia@example.com",
+        emailVerified: true,
+        paymentMode: "stripe",
+        prefillAddress: {
+          fullName: "Nadia Rahman",
+          phone: "+880 1711-000000",
+          countryCode: "BD",
+          stateDivision: "Dhaka",
+        },
+      },
+      quote: {
+        currency: "BDT",
+        countryCode: "BD",
+        lines: [
+          {
+            productId: "prod-1",
+            variantId: "var-1",
+            slug: "sunflower-bear",
+            title: "Sunflower Amigurumi Bear",
+            variantLabel: "Golden Yellow",
+            productType: "STANDARD",
+            imageUrl: null,
+            imageAlt: null,
+            unitPriceBdt: 1800,
+            unitPriceUsd: 22,
+            quantity: 1,
+            maxQuantity: 5,
+            status: "OK",
+            addedAt: "2026-12-01T00:00:00.000Z",
+            lineTotal: 1800,
+          },
+        ],
+        subtotal: 1800,
+        shipping: { zoneName: "Domestic BD", amount: 170 },
+        total: 1970,
+        blockers: [],
+        adjustments: [],
+      },
+    };
+
+    // Same currency, new country: exactly what a country change requotes in the app.
+    const requotedPayload: CheckoutPayloadDto = {
+      ...bdtPayload,
+      quote: {
+        ...bdtPayload.quote,
+        countryCode: "IN",
+        subtotal: 1800,
+        shipping: { zoneName: "International", amount: 2500 },
+        total: 4300,
+      },
+    };
+
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes("/api/checkout/orders")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                orderNumber: "CP-261213-0001",
+                clientSecret: "pi_test_freeze_secret",
+                currency: "BDT",
+                subtotal: 1800,
+                shipping: 2500,
+                total: 4300,
+                expiresAt: "2026-12-13T12:30:00.000Z",
+              },
+            }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ data: requotedPayload }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <CurrencyProvider currency="BDT">
+        <CheckoutClient
+          initialPayload={bdtPayload}
+          effectivePaymentMode="stripe"
+          stripePublishableKey="pk_test_freeze"
+        />
+      </CurrencyProvider>,
+    );
+
+    const payButton = await screen.findByRole("button", {
+      name: /^Pay ৳1,970/,
+    });
+
+    await user.type(screen.getByLabelText(/Street address/i), "12 Green Rd");
+    await user.type(screen.getByLabelText(/City/i), "Dhaka");
+    await user.type(screen.getByLabelText(/Postal code/i), "1205");
+
+    await waitFor(() => {
+      expect(payButton).toBeEnabled();
+    });
+
+    const countrySelect = screen.getByRole("combobox", {
+      name: /Country/i,
+    });
+    const quotesBeforePay = checkoutQuoteFetches(fetchMock);
+
+    // A country change before Pay is honoured, so the quote, the Elements
+    // amount and the Pay label all move to the new shipping zone together.
+    await user.selectOptions(countrySelect, "IN");
+
+    await waitFor(() => {
+      expect(screen.getByRole("combobox", { name: /Country/i })).toHaveValue(
+        "IN",
+      );
+    });
+    // Hold the submit open so we can observe the in flight state, then let the
+    // confirmation finish.
+    mockElementsSubmit.mockImplementation(() => pendingSubmit);
+    mockConfirmPayment.mockResolvedValue({});
+
+    const requotedPayButton = screen.getByRole("button", {
+      name: /^Pay ৳4,300/,
+    });
+    expect(requotedPayButton.textContent).toContain("Pay");
+    await waitFor(() => {
+      expect(requotedPayButton).toBeEnabled();
+    });
+    expect(checkoutQuoteFetches(fetchMock)).toBeGreaterThan(quotesBeforePay);
+    expect(mockElementsUpdate.mock.calls.at(-1)?.[0]).toMatchObject({
+      amount: 430000,
+      currency: "bdt",
+    });
+
+    const updatesBeforePay = mockElementsUpdate.mock.calls.length;
+
+    await user.click(requotedPayButton);
+    await waitFor(
+      () => {
+        expect(mockElementsSubmit).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 2000 },
+    );
+
+    // While the confirmation is in flight the country selector is locked, so a
+    // mid flight requote cannot move Stripe Elements under the PaymentElement.
+    expect(screen.getByRole("combobox", { name: /Country/i })).toBeDisabled();
+    expect(mockElementsUpdate).toHaveBeenCalledTimes(updatesBeforePay);
+
+    // The storefront currency switcher is independent of this form. It may
+    // change mid flight, but the quote and Elements must stay frozen until the
+    // confirmation settles.
+    const fetchesBeforeCurrencySwitch = checkoutQuoteFetches(fetchMock);
+    rerender(
+      <CurrencyProvider currency="USD">
+        <CheckoutClient
+          initialPayload={bdtPayload}
+          effectivePaymentMode="stripe"
+          stripePublishableKey="pk_test_freeze"
+        />
+      </CurrencyProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Processing/ })).toBeDisabled();
+    });
+    expect(checkoutQuoteFetches(fetchMock)).toBe(fetchesBeforeCurrencySwitch);
+    expect(mockElementsUpdate).toHaveBeenCalledTimes(updatesBeforePay);
+
+    await act(async () => {
+      resolveSubmit();
+      await pendingSubmit;
+    });
+
+    await waitFor(() => {
+      expect(mockConfirmPayment).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("keeps Pay disabled while elements.update is pending and allows retrying after a rejected update without unmounting PaymentElement", async () => {

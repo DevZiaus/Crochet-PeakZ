@@ -346,6 +346,7 @@ model Payment {
   failureCode              String?              @map("failure_code") @db.VarChar(100)
   failureMessage           String?              @map("failure_message") @db.VarChar(500)
   lastStripeEventCreatedAt DateTime?            @map("last_stripe_event_created_at")
+  failureFingerprint       String?              @map("failure_fingerprint") @db.Text
   refundId                 String?              @unique @map("refund_id") @db.VarChar(255)
   refundStatus             PaymentRefundStatus? @map("refund_status")
   refundFailureReason      String?              @map("refund_failure_reason") @db.VarChar(255)

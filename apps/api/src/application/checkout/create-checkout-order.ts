@@ -306,6 +306,7 @@ async function reusePendingOrder(
         expiresAt: nextExpiresAt,
         notes,
         now,
+        staleFailureFingerprint: null,
       });
       if (reuseResult.outcome !== "REUSED") {
         await handleNonReusedOutcome(
@@ -469,6 +470,7 @@ async function reusePendingOrder(
         expiresAt: nextExpiresAt,
         notes,
         now,
+        staleFailureFingerprint: null,
       });
       if (reuseResult.outcome !== "REUSED") {
         await handleNonReusedOutcome(
@@ -508,6 +510,7 @@ async function reusePendingOrder(
       expiresAt: nextExpiresAt,
       notes,
       now,
+      staleFailureFingerprint: intent.lastPaymentError?.fingerprint ?? null,
     });
     if (reuseResult.outcome !== "REUSED") {
       await handleNonReusedOutcome(

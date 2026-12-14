@@ -99,6 +99,7 @@ function mapPayment(
     failureCode: row.failureCode,
     failureMessage: row.failureMessage,
     lastStripeEventCreatedAt: row.lastStripeEventCreatedAt,
+    failureFingerprint: row.failureFingerprint ?? null,
     refundId: row.refundId,
     refundStatus: row.refundStatus,
     refundFailureReason: row.refundFailureReason,
@@ -930,6 +931,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     expiresAt: Date;
     notes: string | null;
     now: Date;
+    staleFailureFingerprint: string | null;
   }): Promise<ReusePendingOrderResult> {
     return this.prisma.$transaction(async (tx) => {
       const lockedRows = await tx.$queryRaw<LockedOrderRow[]>`
@@ -974,6 +976,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
             "failure_code" = NULL,
             "failure_message" = NULL,
             "last_stripe_event_created_at" = ${stripeEventSecond},
+            "failure_fingerprint" = ${input.staleFailureFingerprint},
             "updated_at" = ${input.now}
         WHERE "id" = ${input.paymentId}
           AND "order_id" = ${input.orderId}
@@ -1025,6 +1028,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     failureCode: string | null;
     failureMessage: string;
     eventCreatedAt: Date;
+    failureFingerprint: string | null;
   }): Promise<boolean> {
     const truncatedMessage = input.failureMessage.slice(0, 500);
     const truncatedCode = input.failureCode
@@ -1037,6 +1041,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
           "failure_code" = ${truncatedCode},
           "failure_message" = ${truncatedMessage},
           "last_stripe_event_created_at" = ${eventSecond},
+          "failure_fingerprint" = ${input.failureFingerprint},
           "updated_at" = CURRENT_TIMESTAMP
       WHERE "provider_reference" = ${input.providerReference}
         AND "status" IN ('PENDING', 'FAILED')

@@ -74,10 +74,17 @@ async function handleSucceededIntentDuringExpiry(
  * Inspects and expires a single past due `PENDING_PAYMENT` order safely:
  * Stripe network calls always run outside any database transaction, and the
  * final DB cancellation uses single row `FOR UPDATE SKIP LOCKED`.
+ *
+ * @param deps Checkout dependencies.
+ * @param orderId Order to inspect.
+ * @param shouldStop Optional check consulted before each Stripe call so a
+ *   graceful shutdown never starts a second sequential request. A stopped
+ *   order is left for the next sweep, which stays idempotent.
  */
 export async function expireSingleOrder(
   deps: ConfirmPaymentDependencies,
   orderId: string,
+  shouldStop?: () => boolean,
 ): Promise<ExpireSingleOrderOutcome> {
   const order = await deps.checkout.findOrderById(orderId);
   const now = deps.clock.now();
@@ -97,11 +104,17 @@ export async function expireSingleOrder(
   let confirmedRemoteCanceled = false;
 
   if (latestActivePayment && deps.gateway.mode !== "disabled") {
+    if (shouldStop?.()) {
+      return "SKIPPED";
+    }
     const intent = await deps.gateway.retrievePaymentIntent(
       latestActivePayment.providerReference,
     );
 
     if (intent.status === "succeeded") {
+      if (shouldStop?.()) {
+        return "SKIPPED";
+      }
       return handleSucceededIntentDuringExpiry(
         deps,
         order,
@@ -154,8 +167,15 @@ export async function expireSingleOrder(
         return "SKIPPED";
       }
 
+      if (shouldStop?.()) {
+        return "SKIPPED";
+      }
+
       const cancelledIntent = await deps.gateway.cancelPaymentIntent(intent.id);
       if (cancelledIntent.status === "succeeded") {
+        if (shouldStop?.()) {
+          return "SKIPPED";
+        }
         return handleSucceededIntentDuringExpiry(
           deps,
           order,
@@ -287,10 +307,16 @@ export async function expireSingleOrder(
  * Fetches up to `limit` (default 50) expired `PENDING_PAYMENT` order IDs
  * without holding a lock and processes them one by one so a single transient
  * Stripe failure or `processing` intent never blocks the batch.
+ *
+ * @param deps Checkout dependencies.
+ * @param limit Maximum orders to process in this batch.
+ * @param shouldStop Optional check consulted between orders so a graceful
+ *   shutdown can drain the batch early without killing an in flight order.
  */
 export async function expireStaleOrdersBatch(
   deps: ConfirmPaymentDependencies,
   limit = 50,
+  shouldStop?: () => boolean,
 ): Promise<{
   checked: number;
   expired: number;
@@ -307,10 +333,15 @@ export async function expireStaleOrdersBatch(
   let deferred = 0;
   let mismatched = 0;
   let failed = 0;
+  let processed = 0;
 
   for (const orderId of orderIds) {
+    if (shouldStop?.()) {
+      break;
+    }
+    processed += 1;
     try {
-      const outcome = await expireSingleOrder(deps, orderId);
+      const outcome = await expireSingleOrder(deps, orderId, shouldStop);
       if (outcome === "EXPIRED") expired += 1;
       else if (outcome === "CONFIRMED") confirmed += 1;
       else if (outcome === "DEFERRED_PROCESSING") deferred += 1;
@@ -328,7 +359,7 @@ export async function expireStaleOrdersBatch(
   }
 
   return {
-    checked: orderIds.length,
+    checked: processed,
     expired,
     confirmed,
     deferred,

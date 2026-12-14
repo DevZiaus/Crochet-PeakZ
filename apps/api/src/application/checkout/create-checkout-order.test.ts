@@ -162,6 +162,7 @@ function makePayment(overrides: Partial<PaymentRecord> = {}): PaymentRecord {
     failureCode: null,
     failureMessage: null,
     lastStripeEventCreatedAt: null,
+    failureFingerprint: null,
     refundId: null,
     refundStatus: null,
     refundFailureReason: null,

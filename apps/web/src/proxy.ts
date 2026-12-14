@@ -46,6 +46,37 @@ type RoleAnswer = { role?: string } | null;
 const AUTH_FETCH_TIMEOUT_MS = 5_000;
 
 /**
+ * Query parameters Stripe appends to the `return_url` after a redirect based
+ * confirmation. The completion page never reads them, so they must not be
+ * copied into a login redirect, browser history, or server logs.
+ */
+const STRIPE_RETURN_PARAMS = [
+  "payment_intent",
+  "payment_intent_client_secret",
+  "redirect_status",
+] as const;
+
+/**
+ * Builds the path to return to after sign in, dropping the Stripe redirect
+ * parameters so no client secret is ever carried in a URL.
+ *
+ * @param url Request URL.
+ * @returns Pathname plus query string without Stripe return params.
+ */
+function buildReturnPath(url: NextRequest["nextUrl"]): string {
+  const params = new URLSearchParams(url.search);
+  let stripped = false;
+  for (const key of STRIPE_RETURN_PARAMS) {
+    if (params.has(key)) {
+      params.delete(key);
+      stripped = true;
+    }
+  }
+  const search = stripped ? params.toString() : url.search.replace(/^\?/, "");
+  return search.length > 0 ? `${url.pathname}?${search}` : url.pathname;
+}
+
+/**
  * Whether a path belongs to the admin area.
  *
  * @param pathname Request path with any trailing slash removed.
@@ -72,7 +103,7 @@ async function guardProtectedPath(
   requireAdmin: boolean,
 ): Promise<GuardResult> {
   const env = getWebAuthEnv();
-  const nextPath = `${request.nextUrl.pathname}${request.nextUrl.search}`;
+  const nextPath = buildReturnPath(request.nextUrl);
   const signIn = NextResponse.redirect(
     new URL(`/login?next=${encodeURIComponent(nextPath)}`, request.url),
   );
@@ -234,10 +265,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   // The proved role rides along so the layout skips its own `/me` round trip.
   const headers = new Headers(request.headers);
   headers.delete("x-auth-role");
-  headers.set(
-    "x-auth-return-to",
-    `${request.nextUrl.pathname}${request.nextUrl.search}`,
-  );
+  headers.set("x-auth-return-to", buildReturnPath(request.nextUrl));
   if (guard.cookieHeader) {
     headers.set("cookie", guard.cookieHeader);
   }

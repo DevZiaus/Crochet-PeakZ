@@ -41,6 +41,13 @@ export interface PaymentIntentSnapshot {
   lastPaymentError: {
     code: string | null;
     message: string;
+    /** Stripe charge ID for the failed attempt, when present. */
+    chargeId: string | null;
+    /**
+     * Stable fingerprint of the failed attempt. Used to tell a fresh decline
+     * after a retry apart from one already cleared.
+     */
+    fingerprint: string | null;
   } | null;
 }
 
@@ -129,6 +136,7 @@ export interface PaymentRecord {
   failureCode: string | null;
   failureMessage: string | null;
   lastStripeEventCreatedAt: Date | null;
+  failureFingerprint: string | null;
   refundId: string | null;
   refundStatus: PaymentRefundStatus | null;
   refundFailureReason: string | null;
@@ -346,9 +354,10 @@ export interface CheckoutRepository {
   /**
    * Atomically locks the order row, confirms it is still `PENDING_PAYMENT` and
    * `UNPAID` with an eligible `PENDING`/`FAILED` payment attempt, resets
-   * `expiresAt` and `notes`, clears payment failure fields, and updates
-   * `lastStripeEventCreatedAt` (truncated to Stripe's whole second resolution).
-   * Never mutates settled or cancelled orders.
+   * `expiresAt` and `notes`, clears payment failure fields, stores the cleared
+   * decline fingerprint (so a fresh decline after the retry is not mistaken for
+   * the old one), and updates `lastStripeEventCreatedAt` (truncated to Stripe's
+   * whole second resolution). Never mutates settled or cancelled orders.
    */
   markOrderAndPaymentReused(input: {
     orderId: string;
@@ -356,6 +365,7 @@ export interface CheckoutRepository {
     expiresAt: Date;
     notes: string | null;
     now: Date;
+    staleFailureFingerprint: string | null;
   }): Promise<ReusePendingOrderResult>;
 
   /** Marks a specific `Payment` row `CANCELLED` (e.g. when Stripe intent was cancelled). */
@@ -365,12 +375,15 @@ export interface CheckoutRepository {
    * Records a payment failure on a `Payment` row when `eventCreatedAt` is at or
    * after `lastStripeEventCreatedAt` at whole second precision (matching
    * Stripe's `event.created` resolution) and the payment is not `SUCCEEDED`.
+   * Stores the failed attempt fingerprint so a status read can tell whether a
+   * later decline is new or already recorded.
    */
   recordPaymentFailure(input: {
     providerReference: string;
     failureCode: string | null;
     failureMessage: string;
     eventCreatedAt: Date;
+    failureFingerprint: string | null;
   }): Promise<boolean>;
 
   /**

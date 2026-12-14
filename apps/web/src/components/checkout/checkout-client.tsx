@@ -199,6 +199,8 @@ export function CheckoutClient({
   const [showErrorSummary, setShowErrorSummary] = useState(false);
   const [requoting, setRequoting] = useState(false);
   const [requoteError, setRequoteError] = useState<string | null>(null);
+  const [paymentSubmitting, setPaymentSubmitting] = useState(false);
+  const paymentSubmittingRef = useRef(false);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [driftAlert, setDriftAlert] = useState<null | {
     kind: "changed" | "unavailable";
@@ -238,6 +240,12 @@ export function CheckoutClient({
       country: string,
       announceChange: boolean,
     ): Promise<CheckoutQuoteDto | null> => {
+      // A quote change during confirmation could move the amount away from the
+      // PaymentIntent being confirmed. Freeze requotes until submission ends;
+      // the currency effect below runs again once submission clears.
+      if (paymentSubmittingRef.current) {
+        return null;
+      }
       const seq = ++requoteSeqRef.current;
       setRequoting(true);
       setRequoteError(null);
@@ -379,8 +387,11 @@ export function CheckoutClient({
   }, [router, shouldRedirectToCart]);
 
   // Requote automatically when the storefront currency switcher changes currency (AC-6).
+  // While a payment is submitting, hold the quote still so the order and the
+  // PaymentIntent keep the displayed amount. This effect runs again after
+  // submission clears and applies any currency switch made in the meantime.
   useEffect(() => {
-    if (!cartReady || needsMergeRequote) {
+    if (!cartReady || needsMergeRequote || paymentSubmitting) {
       return;
     }
     if (activeCurrency !== quote.currency) {
@@ -400,6 +411,7 @@ export function CheckoutClient({
     cartReady,
     form.countryCode,
     needsMergeRequote,
+    paymentSubmitting,
     performRequote,
     quote.currency,
   ]);
@@ -442,8 +454,30 @@ export function CheckoutClient({
     setFieldErrors((prev) => ({ ...prev, countryCode: undefined }));
     setDriftAlert(null);
     setOrderError(null);
+    // Locked while a payment is submitting so the quote never moves mid confirmation.
+    if (paymentSubmitting) {
+      return;
+    }
     void performRequote(activeCurrency, nextCountry, true);
   }
+
+  // Marks a payment attempt as in flight for the requote freeze and returns the
+  // quote signature for this render, which the payment form re checks before
+  // submitting and before confirming so a mid flight quote change cannot slip by.
+  const handleSubmissionStateChange = useCallback(
+    (submitting: boolean): void => {
+      paymentSubmittingRef.current = submitting;
+      setPaymentSubmitting(submitting);
+    },
+    [],
+  );
+
+  // Matches the minor unit amount and currency the payment form stamps into its
+  // own Elements signature, so a drift between the two is always visible.
+  const quoteSignature =
+    quote.total !== null
+      ? `${String(toMinorUnits(quote.total))}:${quote.currency}`
+      : `0:${quote.currency}`;
 
   const quoteStale =
     requoteError !== null ||
@@ -1020,6 +1054,8 @@ export function CheckoutClient({
                     onBlur={() => {
                       handleFieldBlur("countryCode");
                     }}
+                    disabled={paymentSubmitting}
+                    aria-disabled={paymentSubmitting || undefined}
                     autoComplete="country"
                     className="min-h-[44px] w-full rounded-md border border-input bg-card px-3 py-2 text-base text-foreground shadow-sm transition-colors duration-200 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive md:text-sm motion-reduce:transition-none"
                   >
@@ -1328,7 +1364,9 @@ export function CheckoutClient({
                   currency={quote.currency}
                   payLabel={payLabel}
                   disabled={payDisabled}
+                  beforeSubmitSignature={() => quoteSignature}
                   onBeforeSubmit={handleBeforeSubmit}
+                  onSubmissionStateChange={handleSubmissionStateChange}
                   onCreateOrder={handleCreateOrder}
                   onConfirmedWithoutRedirect={handleConfirmedWithoutRedirect}
                 />
