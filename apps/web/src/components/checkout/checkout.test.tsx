@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   AuthUser,
@@ -910,6 +916,105 @@ describe("CheckoutClient component", () => {
     } finally {
       useGuestCartStore.getState().clearGuestCart();
     }
+  });
+
+  it("freezes the shipping address and order notes while the payment is submitting", async () => {
+    const user = userEvent.setup();
+    const completeAddress = {
+      fullName: "Nadia Rahman",
+      phone: "+8801711000000",
+      streetAddress: "House 12, Road 4",
+      city: "Dhaka",
+      countryCode: "BD",
+    };
+    const initialPayload = makePayload({ prefillAddress: completeAddress });
+
+    let resolveOrder: ((response: Response) => void) | null = null;
+    const orderPromise = new Promise<Response>((resolve) => {
+      resolveOrder = resolve;
+    });
+    const orderBodies: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      if (url.includes("/api/checkout/orders") && init?.method === "POST") {
+        orderBodies.push(
+          typeof init.body === "string"
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : {},
+        );
+        return orderPromise;
+      }
+      if (url.includes("/api/checkout/test-events")) {
+        return Promise.resolve(jsonResponse({ received: true }));
+      }
+      return Promise.resolve(jsonResponse({ data: { lines: [] } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <CurrencyProvider currency="BDT">
+        <CheckoutClient
+          initialPayload={initialPayload}
+          effectivePaymentMode="fake"
+          stripePublishableKey={null}
+        />
+      </CurrencyProvider>,
+    );
+
+    const streetInput = screen.getByLabelText(/Street address/);
+    await user.type(streetInput, " extra");
+
+    await user.click(screen.getByRole("button", { name: /Pay ৳1,970/ }));
+    await waitFor(() => {
+      expect(orderBodies).toHaveLength(1);
+    });
+
+    const frozenStreet = screen.getByLabelText(/Street address/);
+    expect(frozenStreet).toBeDisabled();
+    expect(frozenStreet).toHaveValue("House 12, Road 4 extra");
+    expect(screen.getByLabelText(/Full name/)).toBeDisabled();
+    expect(screen.getByLabelText(/Phone/)).toBeDisabled();
+    expect(screen.getByLabelText(/Country/)).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: /Order notes/ })).toBeDisabled();
+
+    fireEvent.change(frozenStreet, {
+      target: { value: "Changed during payment" },
+    });
+    expect(frozenStreet).toHaveValue("House 12, Road 4 extra");
+
+    const finishOrder = resolveOrder as ((response: Response) => void) | null;
+    if (!finishOrder) {
+      throw new Error("Expected order resolver");
+    }
+    await act(async () => {
+      finishOrder(
+        jsonResponse({
+          data: {
+            orderNumber: "CP-261212-0001",
+            clientSecret: "fake_secret_frozen",
+            currency: "BDT",
+            subtotal: 1800,
+            shipping: 170,
+            total: 1970,
+            expiresAt: "2026-12-12T15:00:00.000Z",
+          },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith(
+        "/checkout/complete?order=CP-261212-0001",
+      );
+    });
   });
 
   it("disables Pay and blocks order creation when currency or country requote fails until a fresh quote succeeds (AC-5, AC-6)", async () => {

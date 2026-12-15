@@ -239,11 +239,13 @@ export function CheckoutClient({
       currency: CurrencyCode,
       country: string,
       announceChange: boolean,
+      options: { allowDuringSubmission?: boolean } = {},
     ): Promise<CheckoutQuoteDto | null> => {
       // A quote change during confirmation could move the amount away from the
-      // PaymentIntent being confirmed. Freeze requotes until submission ends;
-      // the currency effect below runs again once submission clears.
-      if (paymentSubmittingRef.current) {
+      // PaymentIntent being confirmed. Freeze requotes until submission ends,
+      // except for recovery after a rejected order, where no PaymentIntent was
+      // created yet.
+      if (paymentSubmittingRef.current && !options.allowDuringSubmission) {
         return null;
       }
       const seq = ++requoteSeqRef.current;
@@ -428,6 +430,12 @@ export function CheckoutClient({
   );
 
   function handleFieldChange(key: AddressFieldKey, value: string): void {
+    // The payment form snapshots the address when it creates the order. Keep the
+    // fields still while an attempt is in flight so an edit cannot land after
+    // that snapshot and persist details the customer never reviewed.
+    if (paymentSubmittingRef.current) {
+      return;
+    }
     setForm((prev) => {
       const next = { ...prev, [key]: value };
       if (fieldErrors[key]) {
@@ -450,14 +458,14 @@ export function CheckoutClient({
   }
 
   function handleCountryChange(nextCountry: string): void {
+    // Locked while a payment is submitting so the quote never moves mid confirmation.
+    if (paymentSubmittingRef.current) {
+      return;
+    }
     setForm((prev) => ({ ...prev, countryCode: nextCountry }));
     setFieldErrors((prev) => ({ ...prev, countryCode: undefined }));
     setDriftAlert(null);
     setOrderError(null);
-    // Locked while a payment is submitting so the quote never moves mid confirmation.
-    if (paymentSubmitting) {
-      return;
-    }
     void performRequote(activeCurrency, nextCountry, true);
   }
 
@@ -583,6 +591,7 @@ export function CheckoutClient({
             activeCurrency,
             form.countryCode,
             false,
+            { allowDuringSubmission: true },
           );
           if (reloadedQuote) {
             applyDriftQuote(reloadedQuote);
@@ -938,6 +947,8 @@ export function CheckoutClient({
                     onBlur={() => {
                       handleFieldBlur("fullName");
                     }}
+                    disabled={paymentSubmitting}
+                    aria-disabled={paymentSubmitting || undefined}
                     autoComplete="name"
                     className="min-h-[44px]"
                   />
@@ -958,6 +969,8 @@ export function CheckoutClient({
                     onBlur={() => {
                       handleFieldBlur("phone");
                     }}
+                    disabled={paymentSubmitting}
+                    aria-disabled={paymentSubmitting || undefined}
                     autoComplete="tel"
                     placeholder="+880 1XXX-XXXXXX"
                     className="min-h-[44px]"
@@ -979,6 +992,8 @@ export function CheckoutClient({
                       onBlur={() => {
                         handleFieldBlur("streetAddress");
                       }}
+                      disabled={paymentSubmitting}
+                      aria-disabled={paymentSubmitting || undefined}
                       autoComplete="street-address"
                       className="min-h-[44px]"
                     />
@@ -999,6 +1014,8 @@ export function CheckoutClient({
                     onBlur={() => {
                       handleFieldBlur("city");
                     }}
+                    disabled={paymentSubmitting}
+                    aria-disabled={paymentSubmitting || undefined}
                     autoComplete="address-level2"
                     className="min-h-[44px]"
                   />
@@ -1017,6 +1034,8 @@ export function CheckoutClient({
                     onBlur={() => {
                       handleFieldBlur("stateDivision");
                     }}
+                    disabled={paymentSubmitting}
+                    aria-disabled={paymentSubmitting || undefined}
                     autoComplete="address-level1"
                     className="min-h-[44px]"
                   />
@@ -1035,6 +1054,8 @@ export function CheckoutClient({
                     onBlur={() => {
                       handleFieldBlur("postalCode");
                     }}
+                    disabled={paymentSubmitting}
+                    aria-disabled={paymentSubmitting || undefined}
                     autoComplete="postal-code"
                     className="min-h-[44px]"
                   />
@@ -1276,6 +1297,8 @@ export function CheckoutClient({
                   onBlur={() => {
                     handleFieldBlur("notes");
                   }}
+                  disabled={paymentSubmitting}
+                  aria-disabled={paymentSubmitting || undefined}
                   placeholder="Add any delivery notes or gift instructions"
                   className="min-h-[88px]"
                 />
@@ -1354,6 +1377,7 @@ export function CheckoutClient({
                   payLabel={payLabel}
                   disabled={payDisabled}
                   onBeforeSubmit={handleBeforeSubmit}
+                  onSubmissionStateChange={handleSubmissionStateChange}
                   onCreateOrder={handleCreateOrder}
                   onConfirmedWithoutRedirect={handleConfirmedWithoutRedirect}
                 />

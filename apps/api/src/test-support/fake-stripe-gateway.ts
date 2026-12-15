@@ -18,20 +18,22 @@ import type { CheckoutGatewayRefundStatus } from "../domain/checkout/index.js";
 export const FAKE_STRIPE_WEBHOOK_SECRET =
   "whsec_fake_crochet_peakz_local_test_secret";
 
+/**
+ * Builds a stable fingerprint for a failed PaymentIntent attempt from the
+ * fields that identify one attempt. The charge ID and request log URL are
+ * unique per attempt. When neither is present the fingerprint is null so the
+ * same saved payment method and decline code never make two attempts look the
+ * same.
+ */
 function toFailureFingerprint(input: {
   chargeId: string | null;
   requestLogUrl: string | null;
-  paymentMethodId: string | null;
-  code: string;
 }): string | null {
   if (input.chargeId) {
     return `charge:${input.chargeId}`;
   }
   if (input.requestLogUrl) {
     return `request:${input.requestLogUrl}`;
-  }
-  if (input.paymentMethodId) {
-    return `method:${input.paymentMethodId}:${input.code}`;
   }
   return null;
 }
@@ -672,8 +674,6 @@ export class FakeStripeGateway implements PaymentGateway {
             fingerprint: toFailureFingerprint({
               chargeId,
               requestLogUrl,
-              paymentMethodId,
-              code,
             }),
           },
         });
@@ -761,10 +761,6 @@ export class FakeStripeGateway implements PaymentGateway {
                 typeof err.request_log_url === "string"
                   ? err.request_log_url
                   : null;
-              const paymentMethodId =
-                typeof err.payment_method === "string"
-                  ? err.payment_method
-                  : (err.payment_method?.id ?? null);
               return {
                 code,
                 message: err.message ?? "Your card could not be charged",
@@ -772,8 +768,6 @@ export class FakeStripeGateway implements PaymentGateway {
                 fingerprint: toFailureFingerprint({
                   chargeId,
                   requestLogUrl,
-                  paymentMethodId,
-                  code: code ?? "unknown",
                 }),
               };
             })()

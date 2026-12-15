@@ -16,6 +16,7 @@ export interface FakePaymentFormProps {
   payLabel: string;
   disabled: boolean;
   onBeforeSubmit: () => boolean;
+  onSubmissionStateChange: (submitting: boolean) => void;
   onCreateOrder: () => Promise<CheckoutOrderCreateResponseDto | null>;
   onConfirmedWithoutRedirect: (orderNumber: string) => void;
 }
@@ -30,6 +31,7 @@ export function FakePaymentForm({
   payLabel,
   disabled,
   onBeforeSubmit,
+  onSubmissionStateChange,
   onCreateOrder,
   onConfirmedWithoutRedirect,
 }: FakePaymentFormProps) {
@@ -50,6 +52,7 @@ export function FakePaymentForm({
     }
 
     setSubmitting(true);
+    onSubmissionStateChange(true);
     try {
       const created = await onCreateOrder();
       if (!created) {
@@ -72,6 +75,7 @@ export function FakePaymentForm({
       );
     } finally {
       setSubmitting(false);
+      onSubmissionStateChange(false);
     }
   }
 

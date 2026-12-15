@@ -383,6 +383,19 @@ describe("checkout session guard (spec 0009 AC-1, AC-15, AC-16)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("strips Stripe return parameters from the sign in target on /checkout/complete", async () => {
+    const response = await proxy(
+      request(
+        "/checkout/complete?order=CP-261201-0001&payment_intent=pi_123&payment_intent_client_secret=pi_123_secret_456&redirect_status=succeeded",
+      ),
+    );
+
+    expect(response.status).toBe(307);
+    expect(redirectTarget(response)).toBe(
+      "/login?next=%2Fcheckout%2Fcomplete%3Forder%3DCP-261201-0001",
+    );
+  });
+
   it("allows both CUSTOMER and ADMIN accounts through /checkout and /checkout/complete with noindex header", async () => {
     const customerRes = await proxy(
       request("/checkout", "cp_access=customer-token"),

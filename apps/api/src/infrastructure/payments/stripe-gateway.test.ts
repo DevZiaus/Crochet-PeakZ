@@ -542,4 +542,72 @@ describe("StripePaymentGateway", () => {
       PaymentProviderError,
     );
   });
+
+  it("fingerprints declines only from per attempt identity and ignores payment method plus code", async () => {
+    const { gateway: fingerprintGateway } = makeStubGateway((req) => {
+      const failure = {
+        code: "card_declined",
+        decline_code: "insufficient_funds",
+        message: "Your card has insufficient funds.",
+        payment_method: "pm_saved_1",
+      };
+      if (req.url.endsWith("/pi_fp_charge")) {
+        return jsonResponse({
+          id: "pi_fp_charge",
+          object: "payment_intent",
+          client_secret: null,
+          status: "requires_payment_method",
+          amount: 197000,
+          amount_received: 0,
+          currency: "bdt",
+          metadata: {},
+          last_payment_error: { ...failure, charge: "ch_unique_1" },
+        });
+      }
+      if (req.url.endsWith("/pi_fp_request")) {
+        return jsonResponse({
+          id: "pi_fp_request",
+          object: "payment_intent",
+          client_secret: null,
+          status: "requires_payment_method",
+          amount: 197000,
+          amount_received: 0,
+          currency: "bdt",
+          metadata: {},
+          last_payment_error: {
+            ...failure,
+            request_log_url:
+              "https://dashboard.stripe.com/payments/pi_fp_request/events",
+          },
+        });
+      }
+      return jsonResponse({
+        id: "pi_fp_method",
+        object: "payment_intent",
+        client_secret: null,
+        status: "requires_payment_method",
+        amount: 197000,
+        amount_received: 0,
+        currency: "bdt",
+        metadata: {},
+        last_payment_error: failure,
+      });
+    });
+
+    const chargeIntent =
+      await fingerprintGateway.retrievePaymentIntent("pi_fp_charge");
+    expect(chargeIntent.lastPaymentError?.fingerprint).toBe(
+      "charge:ch_unique_1",
+    );
+
+    const requestIntent =
+      await fingerprintGateway.retrievePaymentIntent("pi_fp_request");
+    expect(requestIntent.lastPaymentError?.fingerprint).toBe(
+      "request:https://dashboard.stripe.com/payments/pi_fp_request/events",
+    );
+
+    const methodIntent =
+      await fingerprintGateway.retrievePaymentIntent("pi_fp_method");
+    expect(methodIntent.lastPaymentError?.fingerprint).toBeNull();
+  });
 });

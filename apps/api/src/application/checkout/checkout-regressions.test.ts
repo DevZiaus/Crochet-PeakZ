@@ -237,6 +237,34 @@ describe("getCheckoutOrderStatus reconcile", () => {
     });
   });
 
+  it("records a decline without an attempt fingerprint after a retry cleared the old one", async () => {
+    const { deps, gateway, failureCalls, intentId } = await reconcileHarness({
+      status: "PENDING",
+      failureCode: null,
+      failureMessage: null,
+      lastStripeEventCreatedAt: BASE_TIME,
+      failureFingerprint: null,
+    });
+    gateway.setIntentState(intentId, {
+      status: "requires_payment_method",
+      lastPaymentError: {
+        code: "card_declined",
+        message: "Your card was declined.",
+        chargeId: null,
+        fingerprint: null,
+      },
+    });
+
+    await getCheckoutOrderStatus(deps, "user-1", "CP-261214-0001");
+
+    expect(failureCalls).toHaveLength(1);
+    expect(failureCalls[0]).toMatchObject({
+      failureCode: "card_declined",
+      failureMessage: "Your card was declined.",
+      failureFingerprint: null,
+    });
+  });
+
   it("records a fresh decline after a retry cleared the old one", async () => {
     const { deps, gateway, failureCalls, intentId } = await reconcileHarness({
       status: "PENDING",

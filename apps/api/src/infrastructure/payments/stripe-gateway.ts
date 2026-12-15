@@ -70,21 +70,13 @@ function toRefundSnapshot(refund: Stripe.Refund): RefundSnapshot {
   };
 }
 
-function toPaymentMethodId(
-  paymentMethod: Stripe.PaymentMethod | string | null | undefined,
-): string | null {
-  if (typeof paymentMethod === "string") {
-    return paymentMethod.length > 0 ? paymentMethod : null;
-  }
-  return paymentMethod?.id ?? null;
-}
-
 /**
  * Builds a stable fingerprint for a failed PaymentIntent attempt from fields
  * Stripe actually exposes. The charge ID and request log URL are unique per
  * attempt, so either one distinguishes a fresh decline after a retry from the
- * decline the retry cleared. The payment method plus error code is a weaker
- * fallback for failures that carry neither.
+ * decline the retry cleared. When neither is present the fingerprint is null so
+ * the same saved payment method and decline code can never make two separate
+ * attempts look like one.
  */
 function toFailureFingerprint(
   lastError: Stripe.PaymentIntent.LastPaymentError,
@@ -98,12 +90,7 @@ function toFailureFingerprint(
   ) {
     return `request:${lastError.request_log_url}`;
   }
-  const paymentMethodId = toPaymentMethodId(lastError.payment_method);
-  if (!paymentMethodId) {
-    return null;
-  }
-  const code = lastError.decline_code ?? lastError.code ?? "unknown";
-  return `method:${paymentMethodId}:${code}`;
+  return null;
 }
 
 function toPaymentIntentSnapshot(
