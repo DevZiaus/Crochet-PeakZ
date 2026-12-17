@@ -3,6 +3,7 @@ import {
   WebhookSignatureError,
 } from "../../application/checkout/errors.js";
 import type {
+  CancelPaymentIntentOptions,
   CreatePaymentIntentInput,
   PaymentGateway,
   PaymentIntentSnapshot,
@@ -31,6 +32,7 @@ export class DisabledPaymentGateway implements PaymentGateway {
 
   cancelPaymentIntent(
     _providerReference: string,
+    _options?: CancelPaymentIntentOptions,
   ): Promise<PaymentIntentSnapshot> {
     return Promise.reject(new PaymentProviderError("Payments are not set up."));
   }

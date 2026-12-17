@@ -5,6 +5,7 @@ import {
   WebhookSignatureError,
 } from "../application/checkout/errors.js";
 import type {
+  CancelPaymentIntentOptions,
   CreatePaymentIntentInput,
   PaymentGateway,
   PaymentIntentSnapshot,
@@ -376,6 +377,7 @@ export class FakeStripeGateway implements PaymentGateway {
 
   cancelPaymentIntent(
     providerReference: string,
+    _options?: CancelPaymentIntentOptions,
   ): Promise<PaymentIntentSnapshot> {
     const defaultCancel = (): Promise<PaymentIntentSnapshot> => {
       if (this.nextCancelError) {

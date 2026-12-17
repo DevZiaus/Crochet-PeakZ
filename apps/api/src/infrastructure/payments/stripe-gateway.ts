@@ -5,6 +5,7 @@ import {
   WebhookSignatureError,
 } from "../../application/checkout/errors.js";
 import type {
+  CancelPaymentIntentOptions,
   CreatePaymentIntentInput,
   PaymentGateway,
   PaymentIntentSnapshot,
@@ -216,6 +217,7 @@ export class StripePaymentGateway implements PaymentGateway {
 
   async cancelPaymentIntent(
     providerReference: string,
+    options?: CancelPaymentIntentOptions,
   ): Promise<PaymentIntentSnapshot> {
     try {
       const intent = await this.stripe.paymentIntents.cancel(providerReference);
@@ -225,6 +227,11 @@ export class StripePaymentGateway implements PaymentGateway {
         error instanceof Stripe.errors.StripeInvalidRequestError &&
         error.code === "payment_intent_unexpected_state"
       ) {
+        if (options?.shouldStop?.()) {
+          // Skip the nested fallback read while shutdown drains; the next
+          // idempotent sweep reconciles the PaymentIntent state.
+          throw new PaymentProviderError();
+        }
         // Re-read the current state (already canceled, processing, or succeeded)
         // so callers can branch accurately without losing state.
         return this.retrievePaymentIntent(providerReference);

@@ -427,6 +427,43 @@ describe("StripePaymentGateway", () => {
     ).rejects.toThrow(PaymentProviderError);
   });
 
+  it("skips the nested fallback retrieve on unexpected state cancel errors while shutdown drains", async () => {
+    const { gateway, requests } = makeStubGateway((req) => {
+      if (req.method === "POST" && req.url.endsWith("/pi_stopping_1/cancel")) {
+        return jsonResponse(
+          {
+            error: {
+              type: "invalid_request_error",
+              code: "payment_intent_unexpected_state",
+              message: "PaymentIntent has already been canceled.",
+            },
+          },
+          400,
+        );
+      }
+      return jsonResponse({
+        id: "pi_stopping_1",
+        object: "payment_intent",
+        client_secret: null,
+        status: "canceled",
+        amount: 197000,
+        amount_received: 0,
+        currency: "bdt",
+        metadata: { orderId: "ord-stopping" },
+        last_payment_error: null,
+      });
+    });
+
+    await expect(
+      gateway.cancelPaymentIntent("pi_stopping_1", {
+        shouldStop: () => true,
+      }),
+    ).rejects.toThrow(PaymentProviderError);
+    expect(
+      requests.map((r) => `${r.method} ${new URL(r.url).pathname}`),
+    ).toEqual(["POST /v1/payment_intents/pi_stopping_1/cancel"]);
+  });
+
   it("passes payment_intent and idempotency key to refundPaymentIntent, retrieves refunds/intents, and maps errors", async () => {
     const { gateway: stubGateway, requests } = makeStubGateway((req) => {
       if (req.method === "POST" && req.url.endsWith("/v1/refunds")) {

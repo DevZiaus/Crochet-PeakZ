@@ -670,6 +670,50 @@ async function cancelPriorPendingIntentsAtStripe(
 }
 
 /**
+ * Inspects the active PaymentIntent on an existing pending order before an
+ * unavailable-line drift response. Preserves AC-8 ordering (`PAYMENT_IN_PROGRESS`
+ * before `CHECKOUT_CHANGED`) so a shopper with a payment already processing can
+ * still reach the completion URL, without cancelling or mutating anything.
+ */
+async function assertNoPendingPaymentInProgress(
+  deps: CheckoutUseCaseDependencies,
+  pendingOrder: OrderRecord | null,
+): Promise<void> {
+  if (!pendingOrder) {
+    return;
+  }
+
+  const activePayment = [...pendingOrder.payments]
+    .reverse()
+    .find((payment) => payment.status !== "CANCELLED");
+  if (!activePayment) {
+    return;
+  }
+
+  let current: PaymentIntentSnapshot;
+  try {
+    current = await deps.gateway.retrievePaymentIntent(
+      activePayment.providerReference,
+    );
+  } catch {
+    throw paymentProviderHttpError();
+  }
+
+  if (current.status === "processing" || current.status === "succeeded") {
+    if (current.status === "succeeded") {
+      await confirmPayment(deps, {
+        orderId: pendingOrder.id,
+        providerReference: current.id,
+        amountReceivedMinor: current.amountReceived,
+        currency: current.currency,
+        source: "reconcile",
+      }).catch(() => undefined);
+    }
+    throw paymentInProgressError(pendingOrder.orderNumber);
+  }
+}
+
+/**
  * Creates, reuses, or replaces a customer's `PENDING_PAYMENT` order and returns
  * a live Stripe PaymentIntent `clientSecret` following Spec 0009 AC-8, AC-9,
  * and AC-10.
@@ -736,6 +780,10 @@ export async function createCheckoutOrder(
     }
     if (preBuilt.hasUnavailableItems) {
       if (preBuilt.totalMinor !== expectedTotalMinor) {
+        await assertNoPendingPaymentInProgress(
+          deps,
+          preRead.activePendingOrder,
+        );
         throw checkoutChangedError(preBuilt.quote);
       }
       throw cartNotReadyError();

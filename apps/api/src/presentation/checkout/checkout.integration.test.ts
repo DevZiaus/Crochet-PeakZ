@@ -812,6 +812,69 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
     expect(variant.stockQuantity).toBe(4);
   });
 
+  it("returns 409 PAYMENT_IN_PROGRESS before CHECKOUT_CHANGED when an unavailable line also drifts the total (AC-8, AC-9)", async () => {
+    const buyer = await createTestUser();
+    const available = await createTestProduct({
+      title: "Processing Drift Bear",
+      stockQuantity: 3,
+    });
+    await seedCartItems(buyer.user.id, [
+      { productId: available.id, variantId: available.variantId, quantity: 1 },
+    ]);
+
+    const createRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (
+      (await createRes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(created.orderNumber),
+      "payment in progress drift order",
+    );
+    const payment = requireDefined(orderDb.payments[0], "payment row");
+    fakeGateway.setIntentState(payment.providerReference, {
+      status: "processing",
+    });
+
+    const soldOut = await createTestProduct({
+      title: "Sold Out Drift Shawl",
+      stockQuantity: 0,
+    });
+    await seedCartItems(buyer.user.id, [
+      { productId: available.id, variantId: available.variantId, quantity: 1 },
+      { productId: soldOut.id, variantId: soldOut.variantId, quantity: 1 },
+    ]);
+
+    const res = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 3170,
+      }),
+    });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as ErrorEnvelope;
+    expect(body.error.code).toBe("PAYMENT_IN_PROGRESS");
+    expect(body.error.details?.["orderNumber"]).toBe(orderDb.orderNumber);
+
+    const afterRes = requireDefined(
+      await checkoutRepo.findOrderById(orderDb.id),
+      "order after PAYMENT_IN_PROGRESS",
+    );
+    expect(afterRes.orderStatus).toBe("PENDING_PAYMENT");
+    expect(afterRes.payments[0]?.status).toBe("PENDING");
+  });
+
   it("supports reuse, 0-payment crash recovery, Stripe-first replace, PAYMENT_IN_PROGRESS, amount_too_small, and decline retry on ONE_OF_A_KIND (AC-8, AC-10, AC-11)", async () => {
     const buyer = await createTestUser();
     const ooak = await createTestProduct({
@@ -3388,6 +3451,86 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
     );
     expect(afterStale.payments[0]?.status).toBe("PENDING");
     expect(afterStale.payments[0]?.failureCode).toBeNull();
+  });
+
+  it("ignores a same-second stale-fingerprint decline after retry yet still records a fresh charge decline (AC-11, AC-12)", async () => {
+    const buyer = await createTestUser();
+    const prod = await createTestProduct({
+      title: "Same Second Stale Fingerprint Bear",
+      stockQuantity: 3,
+    });
+    await seedCartItems(buyer.user.id, [
+      { productId: prod.id, variantId: prod.variantId, quantity: 1 },
+    ]);
+
+    const createRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (
+      (await createRes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(created.orderNumber),
+      "stale fingerprint order",
+    );
+    const payment = requireDefined(orderDb.payments[0], "payment row");
+
+    const retryAt = new Date("2026-12-07T12:00:00.750Z");
+    const reused = await checkoutRepo.markOrderAndPaymentReused({
+      orderId: orderDb.id,
+      paymentId: payment.id,
+      expiresAt: new Date(Date.now() + 30 * 60_000),
+      notes: null,
+      now: retryAt,
+      staleFailureFingerprint: "charge:ch_old",
+    });
+    expect(reused.outcome).toBe("REUSED");
+
+    const staleFail = await postSignedWebhook({
+      type: "payment_intent.payment_failed",
+      providerReference: payment.providerReference,
+      createdAt: new Date("2026-12-07T12:00:00.000Z"),
+      failureCode: "insufficient_funds",
+      failureMessage: "Stale decline from the previous attempt.",
+      failureChargeId: "ch_old",
+    });
+    expect(staleFail.status).toBe(200);
+
+    const afterStale = requireDefined(
+      await checkoutRepo.findOrderById(orderDb.id),
+      "order after stale fingerprint decline",
+    );
+    expect(afterStale.payments[0]?.status).toBe("PENDING");
+    expect(afterStale.payments[0]?.failureCode).toBeNull();
+    expect(afterStale.payments[0]?.failureMessage).toBeNull();
+
+    const freshFail = await postSignedWebhook({
+      type: "payment_intent.payment_failed",
+      providerReference: payment.providerReference,
+      createdAt: new Date("2026-12-07T12:00:00.000Z"),
+      failureCode: "card_declined",
+      failureMessage: "Fresh decline from the retry.",
+      failureChargeId: "ch_new",
+    });
+    expect(freshFail.status).toBe(200);
+
+    const afterFresh = requireDefined(
+      await checkoutRepo.findOrderById(orderDb.id),
+      "order after fresh decline",
+    );
+    expect(afterFresh.payments[0]?.status).toBe("FAILED");
+    expect(afterFresh.payments[0]?.failureCode).toBe("card_declined");
+    expect(afterFresh.payments[0]?.failureMessage).toBe(
+      "Fresh decline from the retry.",
+    );
+    expect(afterFresh.payments[0]?.failureFingerprint).toBe("charge:ch_new");
   });
 
   it("falls back past null addresses and malformed newest shippingAddress snapshots within the bounded window to the latest valid prefill (AC-4)", async () => {

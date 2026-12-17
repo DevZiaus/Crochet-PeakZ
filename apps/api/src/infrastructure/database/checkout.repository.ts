@@ -1049,6 +1049,14 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
           "last_stripe_event_created_at" IS NULL
           OR date_trunc('second', "last_stripe_event_created_at") <= ${eventSecond}
         )
+        AND NOT (
+          "status" = 'PENDING'
+          AND "failure_fingerprint" IS NOT NULL
+          AND ${input.failureFingerprint}::text IS NOT NULL
+          AND "failure_fingerprint" = ${input.failureFingerprint}::text
+          AND "last_stripe_event_created_at" IS NOT NULL
+          AND date_trunc('second', "last_stripe_event_created_at") >= ${eventSecond}
+        )
     `;
     return affected > 0;
   }

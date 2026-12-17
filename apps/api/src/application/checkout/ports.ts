@@ -85,6 +85,15 @@ export interface VerifiedWebhookEvent {
   refund: RefundSnapshot | null;
 }
 
+/** Options controlling optional follow up work during PaymentIntent cancellation. */
+export interface CancelPaymentIntentOptions {
+  /**
+   * Returns true while graceful shutdown is draining. Adapters may skip nested
+   * follow up provider requests when set so a sweep can stop within its budget.
+   */
+  shouldStop?: () => boolean;
+}
+
 /** Port implemented by Stripe, disabled, and test fake payment gateways. */
 export interface PaymentGateway {
   readonly mode: PaymentMode;
@@ -96,6 +105,7 @@ export interface PaymentGateway {
   ): Promise<PaymentIntentSnapshot>;
   cancelPaymentIntent(
     providerReference: string,
+    options?: CancelPaymentIntentOptions,
   ): Promise<PaymentIntentSnapshot>;
   refundPaymentIntent(
     providerReference: string,

@@ -171,7 +171,19 @@ export async function expireSingleOrder(
         return "SKIPPED";
       }
 
-      const cancelledIntent = await deps.gateway.cancelPaymentIntent(intent.id);
+      let cancelledIntent: PaymentIntentSnapshot;
+      try {
+        const cancelOptions = shouldStop ? { shouldStop } : undefined;
+        cancelledIntent = await deps.gateway.cancelPaymentIntent(
+          intent.id,
+          cancelOptions,
+        );
+      } catch (error) {
+        if (shouldStop?.()) {
+          return "SKIPPED";
+        }
+        throw error;
+      }
       if (cancelledIntent.status === "succeeded") {
         if (shouldStop?.()) {
           return "SKIPPED";

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { FakeStripeGateway } from "../../test-support/fake-stripe-gateway.js";
+import { PaymentProviderError } from "./errors.js";
 import { expireSingleOrder, expireStaleOrdersBatch } from "./expire-orders.js";
 import { getCheckoutOrderStatus } from "./get-checkout-order-status.js";
 import type { CheckoutUseCaseDependencies } from "./get-checkout.js";
@@ -377,5 +378,41 @@ describe("expireSingleOrder shutdown drain", () => {
     expect(outcome).toBe("SKIPPED");
     expect(retrieveSpy).toHaveBeenCalledTimes(1);
     expect(cancelSpy).not.toHaveBeenCalled();
+  });
+
+  it("leaves the order for the next sweep when shutdown starts during Stripe cancel", async () => {
+    const gateway = new FakeStripeGateway();
+    const intent = await gateway.createPaymentIntent({
+      amountMinor: 197000,
+      currency: "BDT",
+      paymentMethodTypes: ["card"],
+      receiptEmail: "nadia@example.com",
+      metadata: {
+        orderId: "ord-1",
+        orderNumber: "CP-261214-0001",
+        userId: "user-1",
+      },
+      idempotencyKey: "key-expiry-cancel-stop",
+    });
+    const order = makeOrder({
+      expiresAt: new Date(BASE_TIME.getTime() - 60_000),
+      payments: [makePayment({ providerReference: intent.id })],
+    });
+    const { deps } = makeHarness({ order, gateway });
+    let stop = false;
+    const cancelSpy = vi
+      .spyOn(gateway, "cancelPaymentIntent")
+      .mockImplementation(() => {
+        stop = true;
+        return Promise.reject(new PaymentProviderError());
+      });
+
+    const outcome = await expireSingleOrder(deps, order.id, () => stop);
+
+    expect(outcome).toBe("SKIPPED");
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    const [cancelReference, cancelOptions] = cancelSpy.mock.calls[0] ?? [];
+    expect(cancelReference).toBe(intent.id);
+    expect(cancelOptions?.shouldStop?.()).toBe(true);
   });
 });
