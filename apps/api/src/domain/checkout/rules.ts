@@ -503,24 +503,39 @@ export function truncateToStripeSecond(date: Date): Date {
 }
 
 /**
+ * Clock drift allowance applied when comparing Stripe's `event.created` against
+ * `lastStripeEventCreatedAt`. A retry stamps that column from the API server
+ * clock while a failure webhook carries Stripe's clock, so a host running ahead
+ * of Stripe would otherwise drop a genuinely fresh decline as stale. One minute
+ * absorbs realistic drift while staying far below the multi minute gaps the
+ * stale guard exists to reject.
+ */
+export const PAYMENT_FAILURE_CLOCK_TOLERANCE_MS = 60_000;
+
+/**
  * Guards against stale `payment_intent.payment_failed` deliveries overwriting
  * a newer payment retry attempt. Both timestamps are normalized to whole
  * second precision (matching Stripe's `event.created` resolution); same second
  * events are accepted so rapid declines right after a retry are never dropped.
+ * The retry stamp comes from the API server clock and the event time from
+ * Stripe, so an event within `PAYMENT_FAILURE_CLOCK_TOLERANCE_MS` before the
+ * stamp is still treated as fresh.
  *
  * @param eventCreatedAt Timestamp from Stripe `event.created`.
  * @param lastStripeEventCreatedAt Timestamp stored on the `Payment` row.
+ * @param clockToleranceMs Drift allowance in milliseconds; defaults to `PAYMENT_FAILURE_CLOCK_TOLERANCE_MS`.
  * @returns True when the failure event should be applied.
  */
 export function shouldApplyPaymentFailureEvent(
   eventCreatedAt: Date,
   lastStripeEventCreatedAt: Date | null,
+  clockToleranceMs: number = PAYMENT_FAILURE_CLOCK_TOLERANCE_MS,
 ): boolean {
   if (lastStripeEventCreatedAt === null) {
     return true;
   }
   return (
-    truncateToStripeSecond(eventCreatedAt).getTime() >=
+    truncateToStripeSecond(eventCreatedAt).getTime() + clockToleranceMs >=
     truncateToStripeSecond(lastStripeEventCreatedAt).getTime()
   );
 }

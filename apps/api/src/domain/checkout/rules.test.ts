@@ -406,9 +406,10 @@ describe("checkout domain rules", () => {
     ).toBe(false);
     expect(isAutomaticLateSuccessRefundMetadata({}, "ord-1")).toBe(false);
 
+    // Older than the clock drift tolerance stays ignored
     expect(
       shouldApplyPaymentFailureEvent(
-        new Date("2026-12-01T10:00:00Z"),
+        new Date("2026-12-01T09:59:00Z"),
         new Date("2026-12-01T10:01:00Z"),
       ),
     ).toBe(false);
@@ -428,8 +429,38 @@ describe("checkout domain rules", () => {
     // Older second event stays ignored even when retry had milliseconds
     expect(
       shouldApplyPaymentFailureEvent(
-        new Date("2026-12-01T10:00:59.000Z"),
+        new Date("2026-12-01T09:59:59.000Z"),
         new Date("2026-12-01T10:01:00.750Z"),
+      ),
+    ).toBe(false);
+    // Server clock ahead of Stripe: a fresh decline up to the tolerance before the
+    // retry stamp is still applied
+    expect(
+      shouldApplyPaymentFailureEvent(
+        new Date("2026-12-01T10:00:30Z"),
+        new Date("2026-12-01T10:01:00Z"),
+      ),
+    ).toBe(true);
+    // Exactly at the tolerance boundary is accepted
+    expect(
+      shouldApplyPaymentFailureEvent(
+        new Date("2026-12-01T10:00:00Z"),
+        new Date("2026-12-01T10:01:00Z"),
+      ),
+    ).toBe(true);
+    // One second past the tolerance is rejected
+    expect(
+      shouldApplyPaymentFailureEvent(
+        new Date("2026-12-01T09:59:59Z"),
+        new Date("2026-12-01T10:01:00Z"),
+      ),
+    ).toBe(false);
+    // Callers can override the tolerance
+    expect(
+      shouldApplyPaymentFailureEvent(
+        new Date("2026-12-01T10:00:30Z"),
+        new Date("2026-12-01T10:01:00Z"),
+        0,
       ),
     ).toBe(false);
 

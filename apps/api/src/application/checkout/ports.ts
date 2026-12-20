@@ -384,9 +384,11 @@ export interface CheckoutRepository {
   /**
    * Records a payment failure on a `Payment` row when `eventCreatedAt` is at or
    * after `lastStripeEventCreatedAt` at whole second precision (matching
-   * Stripe's `event.created` resolution) and the payment is not `SUCCEEDED`.
-   * Stores the failed attempt fingerprint so a status read can tell whether a
-   * later decline is new or already recorded.
+   * Stripe's `event.created` resolution), allowing `PAYMENT_FAILURE_CLOCK_TOLERANCE_MS`
+   * of drift because the retry stamp comes from the API server clock while the
+   * event time comes from Stripe. The payment must not be `SUCCEEDED`. Stores
+   * the failed attempt fingerprint so a status read can tell whether a later
+   * decline is new or already recorded.
    */
   recordPaymentFailure(input: {
     providerReference: string;

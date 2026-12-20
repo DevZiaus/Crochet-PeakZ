@@ -47,6 +47,7 @@ export {
   isAutomaticLateSuccessRefundMetadata,
   truncateToStripeSecond,
   shouldApplyPaymentFailureEvent,
+  PAYMENT_FAILURE_CLOCK_TOLERANCE_MS,
   sortVariantQuantities,
   computeSortedStockDeltas,
   type DhakaDateParts,

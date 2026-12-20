@@ -3424,7 +3424,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       "Your card has insufficient funds.",
     );
 
-    // Retry again at 12:00:05.750Z, then deliver an OLDER decline from 12:00:04.000Z -> must be ignored
+    // Retry again at 12:00:05.750Z, then deliver an OLDER decline from 11:59:00.000Z (past the drift tolerance) -> must be ignored
     const secondRetryAt = new Date("2026-12-07T12:00:05.750Z");
     const reusedAgain = await checkoutRepo.markOrderAndPaymentReused({
       orderId: orderDb.id,
@@ -3439,7 +3439,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
     const staleFail = await postSignedWebhook({
       type: "payment_intent.payment_failed",
       providerReference: payment.providerReference,
-      createdAt: new Date("2026-12-07T12:00:04.000Z"),
+      createdAt: new Date("2026-12-07T11:59:00.000Z"),
       failureCode: "expired_card",
       failureMessage: "Stale decline from earlier second.",
     });
@@ -3531,6 +3531,96 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       "Fresh decline from the retry.",
     );
     expect(afterFresh.payments[0]?.failureFingerprint).toBe("charge:ch_new");
+  });
+
+  it("records a fresh decline within server clock drift of a retry stamp and ignores one past the tolerance (AC-11, AC-12)", async () => {
+    const buyer = await createTestUser();
+    const prod = await createTestProduct({
+      title: "Clock Drift Decline Bear",
+      stockQuantity: 3,
+    });
+    await seedCartItems(buyer.user.id, [
+      { productId: prod.id, variantId: prod.variantId, quantity: 1 },
+    ]);
+
+    const createRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (
+      (await createRes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const orderDb = requireDefined(
+      await checkoutRepo.findOrderByNumber(created.orderNumber),
+      "clock drift order",
+    );
+    const payment = requireDefined(orderDb.payments[0], "payment row");
+
+    // Server clock runs 30 seconds ahead of Stripe: the retry stamp is 12:05:00
+    // and a genuine fresh decline carries Stripe's 12:04:30 event time.
+    const reused = await checkoutRepo.markOrderAndPaymentReused({
+      orderId: orderDb.id,
+      paymentId: payment.id,
+      expiresAt: new Date(Date.now() + 30 * 60_000),
+      notes: null,
+      now: new Date("2026-12-07T12:05:00.000Z"),
+      staleFailureFingerprint: null,
+    });
+    expect(reused.outcome).toBe("REUSED");
+
+    const withinDrift = await postSignedWebhook({
+      type: "payment_intent.payment_failed",
+      providerReference: payment.providerReference,
+      createdAt: new Date("2026-12-07T12:04:30.000Z"),
+      failureCode: "card_declined",
+      failureMessage: "Your card was declined.",
+    });
+    expect(withinDrift.status).toBe(200);
+
+    const afterDrift = requireDefined(
+      await checkoutRepo.findOrderById(orderDb.id),
+      "order after within drift decline",
+    );
+    expect(afterDrift.payments[0]?.status).toBe("FAILED");
+    expect(afterDrift.payments[0]?.failureCode).toBe("card_declined");
+    expect(afterDrift.payments[0]?.lastStripeEventCreatedAt).toEqual(
+      new Date("2026-12-07T12:04:30.000Z"),
+    );
+
+    // Retry at 12:10:00, then deliver a decline from 12:08:30 (90 seconds before
+    // the stamp, past the one minute tolerance) -> must stay ignored.
+    const reusedAgain = await checkoutRepo.markOrderAndPaymentReused({
+      orderId: orderDb.id,
+      paymentId: payment.id,
+      expiresAt: new Date(Date.now() + 30 * 60_000),
+      notes: null,
+      now: new Date("2026-12-07T12:10:00.000Z"),
+      staleFailureFingerprint: null,
+    });
+    expect(reusedAgain.outcome).toBe("REUSED");
+
+    const pastTolerance = await postSignedWebhook({
+      type: "payment_intent.payment_failed",
+      providerReference: payment.providerReference,
+      createdAt: new Date("2026-12-07T12:08:30.000Z"),
+      failureCode: "expired_card",
+      failureMessage: "Stale decline beyond the drift tolerance.",
+    });
+    expect(pastTolerance.status).toBe(200);
+
+    const afterPastTolerance = requireDefined(
+      await checkoutRepo.findOrderById(orderDb.id),
+      "order after past tolerance decline",
+    );
+    expect(afterPastTolerance.payments[0]?.status).toBe("PENDING");
+    expect(afterPastTolerance.payments[0]?.failureCode).toBeNull();
+    expect(afterPastTolerance.payments[0]?.failureMessage).toBeNull();
   });
 
   it("falls back past null addresses and malformed newest shippingAddress snapshots within the bounded window to the latest valid prefill (AC-4)", async () => {

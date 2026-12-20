@@ -18,6 +18,7 @@ import {
   computeSortedStockDeltas,
   formatOrderNumber,
   getDhakaDateParts,
+  PAYMENT_FAILURE_CLOCK_TOLERANCE_MS,
   sortVariantQuantities,
   truncateToStripeSecond,
   type ShippingZoneSnapshot,
@@ -1035,6 +1036,12 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
       ? input.failureCode.slice(0, 100)
       : null;
     const eventSecond = truncateToStripeSecond(input.eventCreatedAt);
+    // The retry stamp is written from the API server clock while the event time
+    // comes from Stripe; allow a minute of drift so a fresh decline is not
+    // dropped as stale when the server clock runs ahead of Stripe's.
+    const eventSecondWithTolerance = new Date(
+      eventSecond.getTime() + PAYMENT_FAILURE_CLOCK_TOLERANCE_MS,
+    );
     const affected = await this.prisma.$executeRaw`
       UPDATE "payments"
       SET "status" = 'FAILED',
@@ -1047,7 +1054,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         AND "status" IN ('PENDING', 'FAILED')
         AND (
           "last_stripe_event_created_at" IS NULL
-          OR date_trunc('second', "last_stripe_event_created_at") <= ${eventSecond}
+          OR date_trunc('second', "last_stripe_event_created_at") <= ${eventSecondWithTolerance}
         )
         AND NOT (
           "status" = 'PENDING'

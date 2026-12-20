@@ -382,6 +382,7 @@ web server forwards them to `API_INTERNAL_URL` with the shared secret.
    - `payment_intent.succeeded`
    - `payment_intent.payment_failed`
    - `payment_intent.canceled`
+   - `charge.refund.updated`
    - `refund.updated`
    - `refund.failed`
 3. Copy the signing secret (`whsec_...`) into `STRIPE_WEBHOOK_SECRET`.
