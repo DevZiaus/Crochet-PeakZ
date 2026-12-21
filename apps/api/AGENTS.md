@@ -47,48 +47,49 @@ npm run db:studio --workspace=@crochet-peakz/api
 
 ## Key files
 
-| File                                                  | Owns                                                                                            |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `src/index.ts`                                        | Composition root: env + database setup, Express app, listen, graceful shutdown                  |
-| `src/app.ts`                                          | Express app factory shared by `index.ts` and integration tests                                  |
-| `src/domain/entities/`                                | `User` and `Session` entities with the auth invariants                                          |
-| `src/application/use-cases/`                          | Auth use cases: register, login, refresh, verify, reset, OAuth, me, and logout                  |
-| `src/infrastructure/auth/`                            | bcrypt password hasher and `jose` access token service                                          |
-| `src/infrastructure/email/`                           | Resend senders and email templates for auth and contact submissions                             |
-| `src/infrastructure/oauth/`                           | Passport Google and Facebook strategies                                                         |
-| `src/presentation/auth/`                              | Auth routes, middleware, cookies, proxy guard, and throttling                                   |
-| `src/domain/catalog/`                                 | Catalog visibility, stock, pricing, image, variant, and category tree rules                     |
-| `src/application/catalog/`                            | Catalog list/detail use cases and DTO mappers                                                   |
-| `src/infrastructure/database/catalog.repository.ts`   | Prisma catalog reads with visibility and subtree counts                                         |
-| `src/infrastructure/cloudinary/image-url-resolver.ts` | Cloudinary public id to delivery URL resolver                                                   |
-| `src/presentation/catalog/`                           | Public catalog routes and strict query validation                                               |
-| `src/domain/contact/`                                 | Contact message validation rules, anti spam checks, and email/rate limiter ports                |
-| `src/application/contact/`                            | `submitContact` orchestrator coordinating validation, rate limiting, and delivery rollback      |
-| `src/presentation/contact/`                           | Public `POST /api/contact` router and bounded in memory rate limiter                            |
-| `src/domain/cart/`                                    | Pure cart line resolution, quantity and limit checks, expiry, and merge rules                   |
-| `src/application/cart/`                               | Quote and account cart use cases, DTO mappers, and cart error types                             |
-| `src/infrastructure/database/cart.repository.ts`      | Row locked PostgreSQL cart repository (`INSERT ON CONFLICT DO NOTHING` and `SELECT FOR UPDATE`) |
-| `src/presentation/cart/`                              | Session scoped `/api/cart` routes, public quote route, origin guard, and rate limits            |
-| `src/domain/checkout/`                                | Checkout totals, shipping zone choice, order number, fingerprint, and state rules               |
-| `src/application/checkout/`                           | Quote, create order, confirm payment, webhook, expiry, and status use cases plus ports          |
-| `src/infrastructure/database/checkout.repository.ts`  | Row locked checkout repository and stock reservation or release                                 |
-| `src/infrastructure/payments/`                        | Stripe and disabled gateways, expiry sweep, and checkout logger                                 |
-| `src/presentation/checkout/`                          | `/api/checkout`, raw body `/api/webhooks/stripe`, and test support routes                       |
-| `src/test-support/fake-stripe-gateway.ts`             | In process Stripe gateway for integration and end to end tests                                  |
-| `src/config/env.ts`                                   | Environment parsing and validation (runtime, auth, OAuth, email, Stripe, and proxy settings)    |
-| `src/infrastructure/database/prisma.ts`               | Prisma client + `@prisma/adapter-pg` factory, health check, disconnect helper                   |
-| `src/generated/prisma/`                               | Generated Prisma Client (gitignored; recreated by `prisma generate`)                            |
-| `prisma/schema.prisma`                                | Database schema (PostgreSQL, single `DATABASE_URL`)                                             |
-| `prisma.config.ts`                                    | Prisma CLI config: datasource URL, schema path, migrations path, and seed command               |
-| `prisma/seed.ts`                                      | Seed script for realistic local data (users, categories, products, settings)                    |
-| `src/presentation/routes/health.routes.ts`            | `/api/health` (liveness) and `/api/health/ready` (PostgreSQL readiness)                         |
-| `src/presentation/middleware/errorHandler.ts`         | Centralized error handler and `AppError` class                                                  |
-| `src/presentation/auth/oauth.integration.test.ts`     | Full OAuth round trip against the local mock provider                                           |
-| `src/test-support/mock-oauth-provider.ts`             | In-process authorize, token, and profile provider for tests                                     |
-| `scripts/mock-oauth-provider.ts`                      | Manual mock provider started by `npm run dev:mock-oauth`                                        |
-| `tsconfig.json`                                       | Typecheck config: `src` + `scripts` + `prisma`, no emit                                         |
-| `tsconfig.build.json`                                 | Build config: emits `src` to `dist/` only                                                       |
-| `.env` / `.env.example`                               | Backend environment variables (DATABASE_URL, JWT, OAuth, Cloudinary, payments)                  |
+| File                                                  | Owns                                                                                                   |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `src/index.ts`                                        | Composition root: env + database setup, Express app, listen, graceful shutdown                         |
+| `src/app.ts`                                          | Express app factory shared by `index.ts` and integration tests                                         |
+| `src/domain/entities/`                                | `User` and `Session` entities with the auth invariants                                                 |
+| `src/domain/ports/`                                   | Repository, token, password, email, clock, and image resolver interfaces implemented by infrastructure |
+| `src/application/use-cases/`                          | Auth use cases: register, login, refresh, verify, reset, OAuth, me, and logout                         |
+| `src/infrastructure/auth/`                            | bcrypt password hasher and `jose` access token service                                                 |
+| `src/infrastructure/email/`                           | Resend senders and email templates for auth and contact submissions                                    |
+| `src/infrastructure/oauth/`                           | Passport Google and Facebook strategies                                                                |
+| `src/presentation/auth/`                              | Auth routes, middleware, cookies, proxy guard, and throttling                                          |
+| `src/domain/catalog/`                                 | Catalog visibility, stock, pricing, image, variant, and category tree rules                            |
+| `src/application/catalog/`                            | Catalog list/detail use cases and DTO mappers                                                          |
+| `src/infrastructure/database/catalog.repository.ts`   | Prisma catalog reads with visibility and subtree counts                                                |
+| `src/infrastructure/cloudinary/image-url-resolver.ts` | Cloudinary public id to delivery URL resolver                                                          |
+| `src/presentation/catalog/`                           | Public catalog routes and strict query validation                                                      |
+| `src/domain/contact/`                                 | Contact message validation rules, anti spam checks, and email/rate limiter ports                       |
+| `src/application/contact/`                            | `submitContact` orchestrator coordinating validation, rate limiting, and delivery rollback             |
+| `src/presentation/contact/`                           | Public `POST /api/contact` router and bounded in memory rate limiter                                   |
+| `src/domain/cart/`                                    | Pure cart line resolution, quantity and limit checks, expiry, and merge rules                          |
+| `src/application/cart/`                               | Quote and account cart use cases, DTO mappers, and cart error types                                    |
+| `src/infrastructure/database/cart.repository.ts`      | Row locked PostgreSQL cart repository (`INSERT ON CONFLICT DO NOTHING` and `SELECT FOR UPDATE`)        |
+| `src/presentation/cart/`                              | Session scoped `/api/cart` routes, public quote route, origin guard, and rate limits                   |
+| `src/domain/checkout/`                                | Checkout totals, shipping zone choice, order number, fingerprint, and state rules                      |
+| `src/application/checkout/`                           | Quote, create order, confirm payment, webhook, expiry, and status use cases plus ports                 |
+| `src/infrastructure/database/checkout.repository.ts`  | Row locked checkout repository and stock reservation or release                                        |
+| `src/infrastructure/payments/`                        | Stripe and disabled gateways, expiry sweep, and checkout logger                                        |
+| `src/presentation/checkout/`                          | `/api/checkout`, raw body `/api/webhooks/stripe`, and test support routes                              |
+| `src/test-support/fake-stripe-gateway.ts`             | In process Stripe gateway for integration and end to end tests                                         |
+| `src/config/env.ts`                                   | Environment parsing and validation (runtime, auth, OAuth, email, Stripe, and proxy settings)           |
+| `src/infrastructure/database/prisma.ts`               | Prisma client + `@prisma/adapter-pg` factory, health check, disconnect helper                          |
+| `src/generated/prisma/`                               | Generated Prisma Client (gitignored; recreated by `prisma generate`)                                   |
+| `prisma/schema.prisma`                                | Database schema (PostgreSQL, single `DATABASE_URL`)                                                    |
+| `prisma.config.ts`                                    | Prisma CLI config: datasource URL, schema path, migrations path, and seed command                      |
+| `prisma/seed.ts`                                      | Seed script for realistic local data (users, categories, products, settings)                           |
+| `src/presentation/routes/health.routes.ts`            | `/api/health` (liveness) and `/api/health/ready` (PostgreSQL readiness)                                |
+| `src/presentation/middleware/errorHandler.ts`         | Centralized error handler and `AppError` class                                                         |
+| `src/presentation/auth/oauth.integration.test.ts`     | Full OAuth round trip against the local mock provider                                                  |
+| `src/test-support/mock-oauth-provider.ts`             | In-process authorize, token, and profile provider for tests                                            |
+| `scripts/mock-oauth-provider.ts`                      | Manual mock provider started by `npm run dev:mock-oauth`                                               |
+| `tsconfig.json`                                       | Typecheck config: `src` + `scripts` + `prisma`, no emit                                                |
+| `tsconfig.build.json`                                 | Build config: emits `src` to `dist/` only                                                              |
+| `.env` / `.env.example`                               | Backend environment variables (DATABASE_URL, JWT, OAuth, Cloudinary, payments)                         |
 
 ## Conventions
 
@@ -120,6 +121,7 @@ npm run db:studio --workspace=@crochet-peakz/api
 - The six `GOOGLE_*` / `FACEBOOK_*` endpoint URLs are test-only overrides for the local mock provider. `loadEnv()` rejects them when `NODE_ENV=production`. The OAuth integration suite starts its own mock; `npm run dev:mock-oauth` prints the values for a manual browser run.
 - `STRIPE_TRANSPORT=fake` is test only: `loadEnv()` rejects it in production, placeholder or missing Stripe secrets fail startup in production, and the raw body webhook router must mount before `express.json()` or Stripe signatures fail.
 - `CONTACT_EMAIL` defaults to `hello@crochetpeakz.tech`. On non-test startup (unless `CONTACT_EMAIL_TRANSPORT=log`), the API logs a warning whenever `EMAIL_FROM` uses Resend's `@resend.dev` test domain—flagging the default inbox when `CONTACT_EMAIL` is unset—because Resend test mode restricts delivery to authorized test recipients until a sending domain is verified. `CONTACT_EMAIL_TRANSPORT=log` is a test-only non-production override used by Playwright E2E to log contact messages instead of calling Resend.
+- Vitest runs test files serially (`fileParallelism: false`) because integration tests share one PostgreSQL database. Do not enable parallelism without separate databases.
 
 ## Related specs
 

@@ -62,6 +62,7 @@ npm run test --workspace=@crochet-peakz/web
 | `src/lib/checkout/`                         | Checkout API client, server read, payment mode and publishable key checks, and Stripe appearance tokens                                      |
 | `src/lib/catalog/`                          | Server catalog client, URL search parsing, catalog labels, JSON-LD, and variant selection                                                    |
 | `src/lib/currency/`                         | Currency cookie parsing, server reader, Server Action, and display labels                                                                    |
+| `src/test/`                                 | Vitest setup: `jest-dom` matchers, `server-only` and `next/navigation` mocks, plus the `match-media` helper                                  |
 | `src/proxy.ts`                              | Route guard, auth refresh, and security headers                                                                                              |
 | `src/app/globals.css`                       | Design tokens (light + `[data-theme="dark"]`), Tailwind imports                                                                              |
 | `design.md`                                 | Design system reference: tokens, type scale, component APIs, a11y rules                                                                      |

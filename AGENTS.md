@@ -167,6 +167,8 @@ Declined for checkout (spec 0009): `davila7/claude-code-templates@stripe-integra
 - [apps/api/AGENTS.md](apps/api/AGENTS.md): Express.js backend, Clean Architecture layers, Prisma, env and error handling conventions
 - [apps/web/AGENTS.md](apps/web/AGENTS.md): Next.js 16 frontend, App Router, Tailwind CSS, design system (`design.md`), storefront and catalog, components and layout
 - [packages/shared/AGENTS.md](packages/shared/AGENTS.md): shared types, Zod schemas, constants consumed by both api and web
+- [e2e/AGENTS.md](e2e/AGENTS.md): Playwright end to end suite, its server startup, database fixtures, and test isolation
+- [apps/api/src/infrastructure/payments/AGENTS.md](apps/api/src/infrastructure/payments/AGENTS.md): Stripe adapter, expiry sweep, disabled and fake gateways, and payment modes
 - [docs/deployment.md](docs/deployment.md): platform-agnostic deployment guide (Docker, Compose, reverse proxy, managed hosts)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._
