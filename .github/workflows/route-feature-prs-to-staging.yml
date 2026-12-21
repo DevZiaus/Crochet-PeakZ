@@ -1,0 +1,26 @@
+name: Route feature PRs to staging
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+    branches:
+      - main
+
+permissions:
+  pull-requests: write
+
+jobs:
+  retarget:
+    name: Retarget PR to staging
+    if: github.event.pull_request.head.ref != 'staging' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Set base branch to staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
+        run: gh api --method PATCH "repos/$REPOSITORY/pulls/$PR_NUMBER" -f base=staging --silent
