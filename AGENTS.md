@@ -142,15 +142,25 @@ Installed for customer auth (spec 0005):
 - [resend-cli](.agents/skills/resend-cli/): terminal commands for the Resend platform
 - [agent-email-inbox](.agents/skills/agent-email-inbox/): safe handling for inbound email that triggers actions
 
+Installed for checkout and Stripe payment (spec 0009):
+
+- [stripe-best-practices](.agents/skills/stripe-best-practices/): `stripe/ai`, Stripe integration decisions, API selection, webhooks, and API key safety
+- [stripe-docs](.agents/skills/stripe-docs/): `stripe/ai`, looks up and searches docs.stripe.com and the API reference
+- [stripe-implementation-planner](.agents/skills/stripe-implementation-planner/): `stripe/ai`, plans Stripe product selection and integration architecture
+
 Workspace skills (also listed in their nested `AGENTS.md`):
 
 - [nextjs-app-router](.agents/skills/nextjs-app-router/): Next.js App Router routing, Server Actions, route handlers, data fetching, and caching conventions for `apps/web` (see [apps/web/AGENTS.md](apps/web/AGENTS.md))
 
 MCP servers: resend (`https://mcp.resend.com/mcp`, OAuth sign in required; used to inspect verification and reset mail in development)
 
+MCP server recommended for checkout (spec 0009): stripe (`https://mcp.stripe.com`, OAuth or agent API key; not connected yet. Read tools inspect payments, refunds, webhooks, and docs)
+
 Declined: Vitest · React Testing Library · Radix UI · Sonner (offered 2026-10-24, no Agent Skill installed)
 
 Declined for customer auth (spec 0005): jose · passport · Playwright (offered 2026-11-08, no Agent Skill installed)
+
+Declined for checkout (spec 0009): `davila7/claude-code-templates@stripe-integration` · `hookdeck/webhook-skills@stripe-webhooks` · `openai/plugins@stripe-best-practices` (mirror of `stripe/ai`)
 
 ## Context files
 
