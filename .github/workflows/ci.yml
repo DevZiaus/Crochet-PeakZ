@@ -7,40 +7,17 @@ on:
       - main
   pull_request:
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      base_ref:
-        description: "Base ref the PR head is merged over before checking"
-        type: string
-        default: staging
-      head_ref:
-        description: "PR head branch"
-        type: string
-        default: ""
-      head_repo:
-        description: "Repository owning the PR head (owner/name)"
-        type: string
-        default: ""
-      head_sha:
-        description: "PR head commit"
-        type: string
-        default: ""
-      check_name:
-        description: "Name for the check run published on the PR head"
-        type: string
-        default: "Lint, test, build, and typecheck"
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.head_sha }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   checks:
-    name: ${{ inputs.check_name || 'Lint, test, build, and typecheck' }}
+    name: Lint, test, build, and typecheck
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -69,22 +46,8 @@ jobs:
           --health-retries 10
 
     steps:
-      # Called from a PR workflow, check the PR head merged over the base
-      # branch (for example staging) in this runner only; never run PR code on
-      # the base branch push, which is the default checkout.
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.head_sha != '' && inputs.base_ref || github.sha }}
-          fetch-depth: ${{ inputs.head_sha != '' && 0 || 1 }}
-
-      - name: Merge PR head over base
-        if: inputs.head_sha != ''
-        env:
-          HEAD_SHA: ${{ inputs.head_sha }}
-        run: |
-          git fetch origin "$HEAD_SHA"
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" merge --no-edit --no-ff "$HEAD_SHA"
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -147,25 +110,3 @@ jobs:
           FACEBOOK_APP_ID: ci-facebook-app-id
           FACEBOOK_APP_SECRET: ci-facebook-app-secret
         run: npx playwright test
-
-      # The called workflow runs in the caller's context, so it can post the
-      # result on the PR head commit; the check is not part of the runner job.
-      - name: Publish check on PR commit
-        if: inputs.head_sha != '' && always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          HEAD_SHA: ${{ inputs.head_sha }}
-          RESULT: ${{ job.status }}
-          DETAILS: ${{ job.check_run_url }}
-        run: |
-          CONCLUSION="failure"
-          if [ "$RESULT" = "success" ]; then CONCLUSION="success"; fi
-          gh api --method POST "repos/$REPOSITORY/check-runs" \
-            -f "name=${{ inputs.check_name }}" \
-            -f "head_sha=$HEAD_SHA" \
-            -f "status=completed" \
-            -f "conclusion=$CONCLUSION" \
-            -f "details_url=$DETAILS" \
-            -f "output[title]=CI against staging" \
-            -f "output[summary]=CI result: $RESULT"
