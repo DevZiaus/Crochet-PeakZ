@@ -1,7 +1,7 @@
 # 0009. Checkout and Stripe payment with server owned orders and a deferred PaymentIntent
 
 **Date**: 2026-12-01
-**Status**: In Progress
+**Status**: Accepted
 
 ## Summary
 

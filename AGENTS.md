@@ -108,6 +108,7 @@ _Choices recorded here. `/develop tooling` installs them._
 - **Pre commit**: Husky + lint-staged (lint + format + typecheck on every commit)
 - **Testing**: Vitest (unit/integration), React Testing Library (components), Playwright (E2E, including axe-core accessibility assertions)
 - **Auth test isolation**: never call live Google, Facebook, or Resend from tests. OAuth tests use the local mock provider in `apps/api/src/test-support/mock-oauth-provider.ts`; email tests assert the envelope handed to the Resend transport. Manual steps are in `README.md` and `docs/deployment.md`.
+- **Payments test isolation**: never call live Stripe from tests. Set `STRIPE_TRANSPORT=fake` on both the API and web servers; API tests use `apps/api/src/test-support/fake-stripe-gateway.ts`, and end to end runs drive outcomes through `POST /api/test-support/stripe/events`. Manual steps are in `docs/specs/0009-checkout-stripe-payment/verify.md`.
 - **CI**: GitHub Actions (lint, typecheck, test, and Playwright E2E against PostgreSQL on pull requests and pushes to main)
 
 ## Git

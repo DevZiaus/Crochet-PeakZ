@@ -12,6 +12,7 @@ The API is deployment agnostic: it reads `HOST` and `PORT` from the environment,
 - **Framework**: Express.js
 - **ORM**: Prisma 7 (`prisma/schema.prisma`, client generated into `src/generated/prisma`, `@prisma/adapter-pg` driver)
 - **Validation**: Zod (shared schemas from `@crochet-peakz/shared`)
+- **Payments**: Stripe Node SDK behind the `PaymentGateway` port; `STRIPE_TRANSPORT=fake` swaps in a fake gateway for tests
 - **Dev server**: tsx (`tsx watch`, native ESM support with hot reload)
 
 ## Commands
@@ -68,7 +69,13 @@ npm run db:studio --workspace=@crochet-peakz/api
 | `src/application/cart/`                               | Quote and account cart use cases, DTO mappers, and cart error types                             |
 | `src/infrastructure/database/cart.repository.ts`      | Row locked PostgreSQL cart repository (`INSERT ON CONFLICT DO NOTHING` and `SELECT FOR UPDATE`) |
 | `src/presentation/cart/`                              | Session scoped `/api/cart` routes, public quote route, origin guard, and rate limits            |
-| `src/config/env.ts`                                   | Environment parsing and validation (runtime, auth, OAuth, email, and proxy settings)            |
+| `src/domain/checkout/`                                | Checkout totals, shipping zone choice, order number, fingerprint, and state rules               |
+| `src/application/checkout/`                           | Quote, create order, confirm payment, webhook, expiry, and status use cases plus ports          |
+| `src/infrastructure/database/checkout.repository.ts`  | Row locked checkout repository and stock reservation or release                                 |
+| `src/infrastructure/payments/`                        | Stripe and disabled gateways, expiry sweep, and checkout logger                                 |
+| `src/presentation/checkout/`                          | `/api/checkout`, raw body `/api/webhooks/stripe`, and test support routes                       |
+| `src/test-support/fake-stripe-gateway.ts`             | In process Stripe gateway for integration and end to end tests                                  |
+| `src/config/env.ts`                                   | Environment parsing and validation (runtime, auth, OAuth, email, Stripe, and proxy settings)    |
 | `src/infrastructure/database/prisma.ts`               | Prisma client + `@prisma/adapter-pg` factory, health check, disconnect helper                   |
 | `src/generated/prisma/`                               | Generated Prisma Client (gitignored; recreated by `prisma generate`)                            |
 | `prisma/schema.prisma`                                | Database schema (PostgreSQL, single `DATABASE_URL`)                                             |
@@ -92,6 +99,7 @@ npm run db:studio --workspace=@crochet-peakz/api
 - **Public catalog boundary**: `/api/products`, `/api/products/:slug`, `/api/categories`, and `/api/categories/:slug` are public GET routes with no session or proxy secret. The list query is validated with the shared Zod schema (400 `INVALID_QUERY`); missing or invisible slugs return 404. Category slugs expand to subtrees in the application layer, and the repository applies visibility on every read.
 - **Public contact boundary**: `POST /api/contact` is a public JSON route (20 KB max body, same origin check, honeypot/fill time/link limits, and a bounded in memory per IP rate limit keyed via `getClientIp` using `x-proxy-client-ip` when `x-proxy-secret` matches or the configured `TRUST_PROXY` hop from `X-Forwarded-For`).
 - **Cart boundary**: all cart routes mount under `/api/cart` behind `createProxyGuard` with a 16 KB JSON body cap (401 without a valid `x-proxy-secret`). `POST /api/cart/quote` is public (60/min per IP); `GET /api/cart` (120/min per user) and all account writes (120/min shared per user, plus `WEB_APP_URL` origin check) require a valid session and lock the user's cart row inside one transaction.
+- **Checkout boundary**: `/api/checkout` routes mount behind `createProxyGuard` and `createRequireAuth` with a 16 KB JSON cap; writes check the `WEB_APP_URL` origin, and every route uses per user rate limits. The webhook mounts at `/api/webhooks/stripe` before `express.json()` so signature checks read the raw body. Stripe calls never run inside a database transaction, stock locks take sorted `variantId` order, and client secrets are never stored or logged. `resolveApiPaymentMode` returns `fake` for `STRIPE_TRANSPORT=fake`, `stripe` when Stripe secrets are set, and `disabled` otherwise.
 - **Route mounting**: all routers mount under `/api` (e.g. `app.use("/api", createHealthRouter(...))`).
 - **Health probes**: keep `/api/health` dependency-free (liveness) and back `/api/health/ready` with a real dependency check.
 - **Module system**: ESM (`"type": "module"`, `module: NodeNext`, `moduleResolution: NodeNext`). `tsx` runs TypeScript in dev; `tsc -p tsconfig.build.json` emits `dist/index.js` for production.
@@ -110,6 +118,7 @@ npm run db:studio --workspace=@crochet-peakz/api
 - `CORS_ORIGIN` accepts a comma separated list and rejects `*` because credentials are enabled.
 - Behind a reverse proxy or a PaaS router, set `TRUST_PROXY=1` (or `2` behind Cloudflare plus an appending origin proxy) so Express and `getClientIp` read `X-Forwarded-Proto` and the right `X-Forwarded-For` hop. Web-proxied requests carrying a valid `x-proxy-secret` use `x-proxy-client-ip` directly.
 - The six `GOOGLE_*` / `FACEBOOK_*` endpoint URLs are test-only overrides for the local mock provider. `loadEnv()` rejects them when `NODE_ENV=production`. The OAuth integration suite starts its own mock; `npm run dev:mock-oauth` prints the values for a manual browser run.
+- `STRIPE_TRANSPORT=fake` is test only: `loadEnv()` rejects it in production, placeholder or missing Stripe secrets fail startup in production, and the raw body webhook router must mount before `express.json()` or Stripe signatures fail.
 - `CONTACT_EMAIL` defaults to `hello@crochetpeakz.tech`. On non-test startup (unless `CONTACT_EMAIL_TRANSPORT=log`), the API logs a warning whenever `EMAIL_FROM` uses Resend's `@resend.dev` test domain—flagging the default inbox when `CONTACT_EMAIL` is unset—because Resend test mode restricts delivery to authorized test recipients until a sending domain is verified. `CONTACT_EMAIL_TRANSPORT=log` is a test-only non-production override used by Playwright E2E to log contact messages instead of calling Resend.
 
 ## Related specs
@@ -119,5 +128,6 @@ npm run db:studio --workspace=@crochet-peakz/api
 - [0004 Platform-agnostic deployment](../../docs/specs/0004-platform-agnostic-deployment/index.md)
 - [0006 Product catalog storefront](../../docs/specs/0006-product-catalog-storefront/index.md)
 - [0008 Shopping cart](../../docs/specs/0008-shopping-cart/index.md)
+- [0009 Checkout and Stripe payment](../../docs/specs/0009-checkout-stripe-payment/index.md)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._
