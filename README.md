@@ -121,3 +121,4 @@ health checks, and troubleshooting.
 - [docs/scope/](docs/scope/): product scope and the original spec reference
 - [docs/specs/](docs/specs/): accepted design decisions
 - [docs/deployment.md](docs/deployment.md): deployment runbook
+// smoke
