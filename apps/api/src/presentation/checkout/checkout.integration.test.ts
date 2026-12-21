@@ -32,7 +32,10 @@ import { getCheckout } from "../../application/checkout/get-checkout.js";
 import type { CheckoutLogger } from "../../application/checkout/ports.js";
 import { JwtTokenService } from "../../infrastructure/auth/jwt-token-service.js";
 import { PrismaCartRepository } from "../../infrastructure/database/cart.repository.js";
-import { PrismaCheckoutRepository } from "../../infrastructure/database/checkout.repository.js";
+import {
+  PrismaCheckoutRepository,
+  WEBHOOK_CLAIM_IN_FLIGHT_GRACE_MS,
+} from "../../infrastructure/database/checkout.repository.js";
 import {
   createDatabase,
   type Database,
@@ -314,6 +317,8 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
           tokens,
           proxySharedSecret: PROXY_SECRET,
           webAppUrl: WEB_APP_URL,
+          trustedProxyHops: 1,
+          rateLimitNow: () => currentNow.getTime(),
         }),
       },
     );
@@ -541,6 +546,29 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
         shippingAddress: VALID_BD_ADDRESS,
         expectedTotal: 170,
       }),
+    });
+    expect(eleventh.status).toBe(429);
+    expect(eleventh.headers.get("retry-after")).toBeTruthy();
+  });
+
+  it("rate limits fake Stripe event test-support calls per user", async () => {
+    const buyer = await createTestUser();
+    const ip = nextIp();
+    for (let i = 0; i < 10; i += 1) {
+      const response = await fetch(
+        `${baseUrl}/api/test-support/stripe/events`,
+        {
+          method: "POST",
+          headers: authHeaders(buyer.accessToken, ip),
+          body: JSON.stringify({}),
+        },
+      );
+      expect(response.status).toBe(400);
+    }
+    const eleventh = await fetch(`${baseUrl}/api/test-support/stripe/events`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken, ip),
+      body: JSON.stringify({}),
     });
     expect(eleventh.status).toBe(429);
     expect(eleventh.headers.get("retry-after")).toBeTruthy();
@@ -1668,6 +1696,13 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
         .getRefunds()
         .filter((r) => r.idempotencyKey === `refund:${piId}`),
     ).toHaveLength(1);
+    expect(
+      recordedLogs.some(
+        (entry) =>
+          entry.event === "checkout.webhook_in_progress_ignored" &&
+          entry.fields["eventId"] === eventId,
+      ),
+    ).toBe(true);
 
     // Transient refund error recovery: first delivery claims refund then Stripe fails (500);
     // even if stock returns before Stripe retries, retry MUST resume refund and never confirm.
@@ -1724,6 +1759,7 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       where: { id: ooak2.variantId },
       data: { stockQuantity: 1 },
     });
+    currentNow = new Date(currentNow.getTime() + 2 * 60 * 1000);
     const retryDelivery = await postSignedWebhook({
       type: "payment_intent.succeeded",
       providerReference: pi2,
@@ -1745,6 +1781,47 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
         })
       ).stockQuantity,
     ).toBe(1);
+  });
+
+  it("treats a recently claimed unprocessed webhook event as in progress until the grace window passes", async () => {
+    const eventId = `evt_claim_${randomUUID().slice(0, 8)}`;
+    createdWebhookEventIds.push(eventId);
+
+    const first = await checkoutRepo.claimWebhookEvent({
+      eventId,
+      type: "charge.dispute.created",
+      now: currentNow,
+    });
+    expect(first.status).toBe("CLAIMED");
+    if (first.status !== "CLAIMED") {
+      throw new Error("Expected first delivery to claim the event");
+    }
+
+    const duplicate = await checkoutRepo.claimWebhookEvent({
+      eventId,
+      type: "charge.dispute.created",
+      now: new Date(currentNow.getTime() + 1_000),
+    });
+    expect(duplicate).toEqual({ status: "IN_PROGRESS" });
+
+    const retry = await checkoutRepo.claimWebhookEvent({
+      eventId,
+      type: "charge.dispute.created",
+      now: new Date(
+        currentNow.getTime() + WEBHOOK_CLAIM_IN_FLIGHT_GRACE_MS + 1,
+      ),
+    });
+    expect(retry).toEqual({ status: "RETRY_UNPROCESSED", id: first.id });
+
+    await checkoutRepo.markWebhookEventProcessed(first.id, currentNow);
+    const done = await checkoutRepo.claimWebhookEvent({
+      eventId,
+      type: "charge.dispute.created",
+      now: new Date(
+        currentNow.getTime() + WEBHOOK_CLAIM_IN_FLIGHT_GRACE_MS + 1,
+      ),
+    });
+    expect(done).toEqual({ status: "ALREADY_PROCESSED" });
   });
 
   it("keeps reuse atomic when racing payment_intent.succeeded or payment_intent.canceled webhooks (AC-10, AC-12)", async () => {
@@ -4022,6 +4099,51 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
       expect(conflictingRecord.activeProviderReference).toBe(activePi);
       expect(conflictingRecord.payment.status).toBe("CANCELLED");
     }
+  });
+
+  it("does not return a cancelled payment attempt conflict as RECORDED", async () => {
+    const buyer = await createTestUser();
+    const piece = await createTestProduct({
+      title: "Cancelled Attempt Conflict Piece",
+      stockQuantity: 1,
+    });
+    await seedCartItems(buyer.user.id, [
+      { productId: piece.id, variantId: piece.variantId, quantity: 1 },
+    ]);
+    const createRes = await fetch(`${baseUrl}/api/checkout/orders`, {
+      method: "POST",
+      headers: authHeaders(buyer.accessToken),
+      body: JSON.stringify({
+        currency: "BDT",
+        shippingAddress: VALID_BD_ADDRESS,
+        expectedTotal: 1670,
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (
+      (await createRes.json()) as { data: CheckoutOrderCreateResponseDto }
+    ).data;
+    const dbOrder = requireDefined(
+      await checkoutRepo.findOrderByNumber(created.orderNumber),
+      "cancelled attempt conflict order",
+    );
+    const payment = requireDefined(
+      dbOrder.payments[0],
+      "cancelled attempt conflict payment",
+    );
+    await checkoutRepo.markPaymentCancelled(payment.id);
+
+    const result = await checkoutRepo.recordPaymentAttemptIfOrderPending({
+      orderId: dbOrder.id,
+      providerReference: payment.providerReference,
+      amount: dbOrder.totalAmount,
+      currency: "BDT",
+      now: currentNow,
+    });
+
+    expect(result.outcome).toBe("PAYMENT_CANCELLED");
+    expect(result.payment.status).toBe("CANCELLED");
+    expect(result.payment.id).toBe(payment.id);
   });
 
   it("does not cancel a concurrently recovered pending order when the original initial create fails (AC-10)", async () => {

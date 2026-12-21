@@ -49,6 +49,7 @@ services:
       # Payments (Stripe; required in production, the API fails fast when missing).
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_TRANSPORT: ${STRIPE_TRANSPORT:-}
     ports:
       # The raw API trusts X-Forwarded-For from the web proxy. Keep the direct
       # port on loopback so a caller cannot reach it and forge that header.
@@ -77,6 +78,7 @@ services:
       TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
       # Payments (Stripe; read at runtime and validated on production startup).
       NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:-}
+      STRIPE_TRANSPORT: ${STRIPE_TRANSPORT:-}
     ports:
       # The auth proxy trusts the client address headers added by the edge
       # proxy. Keep the direct port on loopback so those headers cannot be

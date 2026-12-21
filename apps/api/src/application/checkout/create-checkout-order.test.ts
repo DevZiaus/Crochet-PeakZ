@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CreateCheckoutOrderInput } from "@crochet-peakz/shared";
 import { computeCheckoutFingerprint } from "../../domain/checkout/index.js";
 import { FakeStripeGateway } from "../../test-support/fake-stripe-gateway.js";
@@ -185,9 +185,12 @@ function makeDeps(overrides: StubCheckoutOverrides = {}): {
   gateway: FakeStripeGateway;
   cancelledPaymentIds: string[];
   getCustomerContextCalls: () => number;
+  warnings: Array<{ event: string; fields: Record<string, unknown> }>;
 } {
   const gateway = new FakeStripeGateway();
   const cancelledPaymentIds: string[] = [];
+  const warnings: Array<{ event: string; fields: Record<string, unknown> }> =
+    [];
   let loadReadCount = 0;
 
   const defaultContext = makeCartContext(overrides.activePendingOrder ?? null);
@@ -273,7 +276,9 @@ function makeDeps(overrides: StubCheckoutOverrides = {}): {
     clock: { now: () => BASE_TIME },
     logger: {
       info: () => undefined,
-      warn: () => undefined,
+      warn: (event, fields) => {
+        warnings.push({ event, fields });
+      },
       error: () => undefined,
     },
   };
@@ -283,6 +288,7 @@ function makeDeps(overrides: StubCheckoutOverrides = {}): {
     gateway,
     cancelledPaymentIds,
     getCustomerContextCalls: () => customerContextCalls,
+    warnings,
   };
 }
 
@@ -368,6 +374,66 @@ describe("createCheckoutOrder error resilience", () => {
     expect(cancelledIntents).toHaveLength(1);
   });
 
+  it("logs orphaned intent cleanup failures without masking the checkout error", async () => {
+    const orphanedPayment = makePayment({ id: "pay-orphan" });
+    const { deps, warnings } = makeDeps({
+      onLoadReadContext: (callNumber) => {
+        if (callNumber === 1) {
+          return Promise.resolve(makeCartContext());
+        }
+        return Promise.reject(new Error("transient read failure"));
+      },
+      recordPaymentResult: {
+        outcome: "ORDER_NOT_PENDING",
+        cancelReason: "REPLACED",
+        payment: orphanedPayment,
+      },
+    });
+    const cancelSpy = vi
+      .spyOn(deps.gateway, "cancelPaymentIntent")
+      .mockRejectedValue(new Error("stripe cancel down"));
+    const cancelMarkSpy = vi
+      .spyOn(deps.checkout, "markPaymentCancelled")
+      .mockRejectedValue(new Error("db mark down"));
+
+    let caught: unknown;
+    try {
+      await createCheckoutOrder(deps, "user-1", VALID_INPUT);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(CheckoutApplicationError);
+    const appError = caught as CheckoutApplicationError;
+    expect(appError.statusCode).toBe(409);
+    expect(appError.code).toBe("CHECKOUT_CHANGED");
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(cancelMarkSpy).toHaveBeenCalledWith("pay-orphan");
+    const cancelledIntentId = cancelSpy.mock.calls[0]?.[0];
+    expect(cancelledIntentId).toEqual(expect.any(String));
+    expect(warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: "checkout.orphaned_intent_cancel_failed",
+          fields: {
+            orderNumber: "CP-261207-0001",
+            paymentIntentId: cancelledIntentId,
+            error: "stripe cancel down",
+          },
+        }),
+        expect.objectContaining({
+          event: "checkout.payment_cancel_mark_failed",
+          fields: {
+            orderNumber: "CP-261207-0001",
+            paymentIntentId: cancelledIntentId,
+            paymentId: "pay-orphan",
+            error: "db mark down",
+          },
+        }),
+      ]),
+    );
+  });
+
   it("still returns 409 CHECKOUT_CHANGED when reloading a fresh quote fails after reuse loses a race", async () => {
     const existingIntentGateway = new FakeStripeGateway();
     const existingIntent = await existingIntentGateway.createPaymentIntent({
@@ -448,5 +514,88 @@ describe("createCheckoutOrder error resilience", () => {
 
     expect(created.orderNumber).toBe("CP-261207-0001");
     expect(getCustomerContextCalls()).toBe(0);
+  });
+
+  it("keeps the existing PaymentIntent live when a fingerprint-different request is rejected for expectedTotal drift (AC-8, AC-9)", async () => {
+    let pendingOrder: OrderRecord | null = null;
+    const { deps, gateway } = makeDeps({
+      onLoadReadContext: () => Promise.resolve(makeCartContext(pendingOrder)),
+    });
+
+    const intent = await gateway.createPaymentIntent({
+      amountMinor: 1970,
+      currency: "BDT",
+      paymentMethodTypes: ["card"],
+      receiptEmail: "amina@example.com",
+      metadata: {
+        orderId: "ord-1",
+        orderNumber: "CP-261207-0001",
+        userId: "user-1",
+      },
+      idempotencyKey: "order:ord-1:pi:1",
+    });
+    pendingOrder = makeOrder({
+      checkoutFingerprint: "fingerprint-from-an-older-checkout",
+      payments: [makePayment({ providerReference: intent.id })],
+    });
+
+    let caught: unknown;
+    try {
+      await createCheckoutOrder(deps, "user-1", {
+        ...VALID_INPUT,
+        expectedTotal: 1770,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(CheckoutApplicationError);
+    const appError = caught as CheckoutApplicationError;
+    expect(appError.statusCode).toBe(409);
+    expect(appError.code).toBe("CHECKOUT_CHANGED");
+    expect(gateway.getIntent(intent.id)?.status).toBe(
+      "requires_payment_method",
+    );
+  });
+
+  it("answers PAYMENT_IN_PROGRESS before CHECKOUT_CHANGED without cancelling when a fingerprint-different request drifts on an active payment (AC-8, AC-9)", async () => {
+    let pendingOrder: OrderRecord | null = null;
+    const { deps, gateway } = makeDeps({
+      onLoadReadContext: () => Promise.resolve(makeCartContext(pendingOrder)),
+    });
+
+    const intent = await gateway.createPaymentIntent({
+      amountMinor: 1970,
+      currency: "BDT",
+      paymentMethodTypes: ["card"],
+      receiptEmail: "amina@example.com",
+      metadata: {
+        orderId: "ord-1",
+        orderNumber: "CP-261207-0001",
+        userId: "user-1",
+      },
+      idempotencyKey: "order:ord-1:pi:1",
+    });
+    gateway.setIntentState(intent.id, { status: "processing" });
+    pendingOrder = makeOrder({
+      checkoutFingerprint: "fingerprint-from-an-older-checkout",
+      payments: [makePayment({ providerReference: intent.id })],
+    });
+
+    let caught: unknown;
+    try {
+      await createCheckoutOrder(deps, "user-1", {
+        ...VALID_INPUT,
+        expectedTotal: 1770,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(CheckoutApplicationError);
+    const appError = caught as CheckoutApplicationError;
+    expect(appError.statusCode).toBe(409);
+    expect(appError.code).toBe("PAYMENT_IN_PROGRESS");
+    expect(gateway.getIntent(intent.id)?.status).toBe("processing");
   });
 });

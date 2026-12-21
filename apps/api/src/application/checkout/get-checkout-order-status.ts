@@ -133,6 +133,7 @@ export async function getCheckoutOrderStatus(
             failureMessage: intent.lastPaymentError.message,
             eventCreatedAt: now,
             failureFingerprint: currentFingerprint,
+            now,
           });
           if (updated) {
             deps.logger.info("checkout.reconcile_payment_failed", {

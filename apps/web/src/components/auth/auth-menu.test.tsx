@@ -149,6 +149,16 @@ describe("AuthMenu", () => {
     ).toBeInTheDocument();
   });
 
+  it("renders the avatar initials as real text with accessible contrast", () => {
+    mockedUseSession.mockReturnValue(session({ user: customer }));
+
+    render(<AuthMenu />);
+
+    const fallback = screen.getByText("AL");
+    expect(fallback).toBeInTheDocument();
+    expect(fallback).toHaveClass("text-foreground");
+  });
+
   it("shows the account name and email when the menu opens", async () => {
     const user = userEvent.setup();
     mockedUseSession.mockReturnValue(session({ user: customer }));

@@ -235,6 +235,7 @@ describe("getCheckoutOrderStatus reconcile", () => {
       failureCode: "card_declined",
       failureMessage: "Your card was declined.",
       failureFingerprint: "charge:ch_new",
+      now: BASE_TIME,
     });
   });
 

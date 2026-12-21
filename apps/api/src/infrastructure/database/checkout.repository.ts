@@ -42,6 +42,9 @@ import type {
 /** Maximum recent non `REPLACED` orders with a non null address scanned for prefill. */
 export const CHECKOUT_PREFILL_ORDER_SCAN_LIMIT = 20;
 
+/** Window during which an unprocessed duplicate webhook claim is still treated as in flight. */
+export const WEBHOOK_CLAIM_IN_FLIGHT_GRACE_MS = 60_000;
+
 /** Internal error when a customer session references a deleted user row. */
 class InvalidCheckoutSessionError extends Error {
   constructor() {
@@ -870,7 +873,18 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         const row = await tx.payment.findUniqueOrThrow({
           where: { providerReference: input.providerReference },
         });
-        return { outcome: "RECORDED", payment: mapPayment(row) };
+        const payment = mapPayment(row);
+        if (row.status === "CANCELLED") {
+          return { outcome: "PAYMENT_CANCELLED", payment };
+        }
+        if (row.status === "SUCCEEDED") {
+          return {
+            outcome: "ALREADY_CONFIRMED",
+            orderNumber: locked.orderNumber,
+            payment,
+          };
+        }
+        return { outcome: "RECORDED", payment };
       }
 
       await tx.$executeRaw`
@@ -1030,6 +1044,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     failureMessage: string;
     eventCreatedAt: Date;
     failureFingerprint: string | null;
+    now: Date;
   }): Promise<boolean> {
     const truncatedMessage = input.failureMessage.slice(0, 500);
     const truncatedCode = input.failureCode
@@ -1049,7 +1064,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
           "failure_message" = ${truncatedMessage},
           "last_stripe_event_created_at" = ${eventSecond},
           "failure_fingerprint" = ${input.failureFingerprint},
-          "updated_at" = CURRENT_TIMESTAMP
+          "updated_at" = ${input.now}
       WHERE "provider_reference" = ${input.providerReference}
         AND "status" IN ('PENDING', 'FAILED')
         AND (
@@ -1744,7 +1759,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
           eventId: input.eventId,
         },
       },
-      select: { id: true, processedAt: true },
+      select: { id: true, processedAt: true, receivedAt: true },
     });
 
     if (record.processedAt !== null) {
@@ -1752,6 +1767,12 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     }
     if (inserted === 1) {
       return { status: "CLAIMED", id: record.id };
+    }
+    if (
+      input.now.getTime() - record.receivedAt.getTime() <
+      WEBHOOK_CLAIM_IN_FLIGHT_GRACE_MS
+    ) {
+      return { status: "IN_PROGRESS" };
     }
     return { status: "RETRY_UNPROCESSED", id: record.id };
   }

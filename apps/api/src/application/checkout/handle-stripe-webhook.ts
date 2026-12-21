@@ -42,6 +42,14 @@ export async function handleStripeWebhook(
     return { received: true };
   }
 
+  if (claim.status === "IN_PROGRESS") {
+    deps.logger.info("checkout.webhook_in_progress_ignored", {
+      eventId: event.id,
+      type: event.type,
+    });
+    return { received: true };
+  }
+
   const intent = event.paymentIntent;
 
   if (event.type === "payment_intent.succeeded" && intent) {
@@ -95,6 +103,7 @@ export async function handleStripeWebhook(
         intent.lastPaymentError?.message ?? "Your card could not be charged",
       eventCreatedAt: event.createdAt,
       failureFingerprint: intent.lastPaymentError?.fingerprint ?? null,
+      now,
     });
 
     deps.logger.info("checkout.webhook_payment_failed", {

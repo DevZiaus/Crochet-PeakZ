@@ -211,6 +211,7 @@ async function main(): Promise<void> {
           tokens,
           proxySharedSecret: env.proxySharedSecret,
           webAppUrl: env.webAppUrl,
+          trustedProxyHops,
         })
       : undefined;
 

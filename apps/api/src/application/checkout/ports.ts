@@ -251,6 +251,10 @@ export type RecordPaymentAttemptIfPendingResult =
       outcome: "ORDER_NOT_PENDING";
       cancelReason: OrderCancelReason | null;
       payment: PaymentRecord;
+    }
+  | {
+      outcome: "PAYMENT_CANCELLED";
+      payment: PaymentRecord;
     };
 
 /** Result of confirming payment inside a single locked order transaction. */
@@ -273,6 +277,7 @@ export type ReusePendingOrderResult =
 export type WebhookEventClaimResult =
   | { status: "CLAIMED"; id: string }
   | { status: "ALREADY_PROCESSED" }
+  | { status: "IN_PROGRESS" }
   | { status: "RETRY_UNPROCESSED"; id: string };
 
 /** Clock port for deterministic time in unit and integration tests. */
@@ -396,6 +401,8 @@ export interface CheckoutRepository {
     failureMessage: string;
     eventCreatedAt: Date;
     failureFingerprint: string | null;
+    /** Clock time used to stamp the payment row `updated_at`. */
+    now: Date;
   }): Promise<boolean>;
 
   /**

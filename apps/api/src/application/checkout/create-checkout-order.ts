@@ -66,6 +66,44 @@ function buildOrderFingerprint(
   });
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function cancelIntentAndLog(
+  deps: CheckoutUseCaseDependencies,
+  orderNumber: string,
+  paymentIntentId: string,
+): Promise<void> {
+  try {
+    await deps.gateway.cancelPaymentIntent(paymentIntentId);
+  } catch (error) {
+    deps.logger.warn("checkout.orphaned_intent_cancel_failed", {
+      orderNumber,
+      paymentIntentId,
+      error: errorMessage(error),
+    });
+  }
+}
+
+async function markPaymentCancelledAndLog(
+  deps: CheckoutUseCaseDependencies,
+  orderNumber: string,
+  paymentIntentId: string,
+  paymentId: string,
+): Promise<void> {
+  try {
+    await deps.checkout.markPaymentCancelled(paymentId);
+  } catch (error) {
+    deps.logger.warn("checkout.payment_cancel_mark_failed", {
+      orderNumber,
+      paymentIntentId,
+      paymentId,
+      error: errorMessage(error),
+    });
+  }
+}
+
 async function createAndRecordIntentForOrder(
   deps: CheckoutUseCaseDependencies,
   order: OrderRecord,
@@ -127,12 +165,16 @@ async function handleOrphanedIntentAndThrow(
     RecordPaymentAttemptIfPendingResult,
     { outcome: "RECORDED" }
   >,
+  orderNumber: string,
 ): Promise<never> {
   if (recordResult.payment.status !== "SUCCEEDED") {
-    await deps.gateway.cancelPaymentIntent(intent.id).catch(() => undefined);
-    await deps.checkout
-      .markPaymentCancelled(recordResult.payment.id)
-      .catch(() => undefined);
+    await cancelIntentAndLog(deps, orderNumber, intent.id);
+    await markPaymentCancelledAndLog(
+      deps,
+      orderNumber,
+      intent.id,
+      recordResult.payment.id,
+    );
   }
 
   if (recordResult.outcome === "ALREADY_CONFIRMED") {
@@ -186,15 +228,24 @@ async function handleNonReusedOutcome(
   input: CreateCheckoutOrderInput,
   emailVerified: boolean,
   reuseResult: Exclude<ReusePendingOrderResult, { outcome: "REUSED" }>,
-  orphanedIntent?: { providerReference: string; paymentId: string },
+  orphanedIntent?: {
+    providerReference: string;
+    paymentId: string;
+    orderNumber: string;
+  },
 ): Promise<never> {
   if (orphanedIntent) {
-    await deps.gateway
-      .cancelPaymentIntent(orphanedIntent.providerReference)
-      .catch(() => undefined);
-    await deps.checkout
-      .markPaymentCancelled(orphanedIntent.paymentId)
-      .catch(() => undefined);
+    await cancelIntentAndLog(
+      deps,
+      orphanedIntent.orderNumber,
+      orphanedIntent.providerReference,
+    );
+    await markPaymentCancelledAndLog(
+      deps,
+      orphanedIntent.orderNumber,
+      orphanedIntent.providerReference,
+      orphanedIntent.paymentId,
+    );
   }
 
   if (reuseResult.outcome === "ALREADY_CONFIRMED") {
@@ -215,9 +266,10 @@ async function cancelSupersededAndReloadOrder(
   orderId: string,
   intentId: string,
   paymentId: string,
+  orderNumber: string,
 ): Promise<OrderRecord | null> {
-  await deps.gateway.cancelPaymentIntent(intentId).catch(() => undefined);
-  await deps.checkout.markPaymentCancelled(paymentId).catch(() => undefined);
+  await cancelIntentAndLog(deps, orderNumber, intentId);
+  await markPaymentCancelledAndLog(deps, orderNumber, intentId, paymentId);
   return deps.checkout.findOrderById(orderId);
 }
 
@@ -263,6 +315,7 @@ async function reusePendingOrder(
           currentOrder.id,
           intent.id,
           recordResult.payment.id,
+          currentOrder.orderNumber,
         );
         if (
           reloaded &&
@@ -296,6 +349,7 @@ async function reusePendingOrder(
           emailVerified,
           intent,
           recordResult,
+          currentOrder.orderNumber,
         );
       }
       const paymentRow = recordResult.payment;
@@ -315,7 +369,11 @@ async function reusePendingOrder(
           input,
           emailVerified,
           reuseResult,
-          { providerReference: intent.id, paymentId: paymentRow.id },
+          {
+            providerReference: intent.id,
+            paymentId: paymentRow.id,
+            orderNumber: currentOrder.orderNumber,
+          },
         );
       }
 
@@ -428,6 +486,7 @@ async function reusePendingOrder(
           currentOrder.id,
           freshIntent.id,
           recordResult.payment.id,
+          currentOrder.orderNumber,
         );
         if (
           reloaded &&
@@ -460,6 +519,7 @@ async function reusePendingOrder(
           emailVerified,
           freshIntent,
           recordResult,
+          currentOrder.orderNumber,
         );
       }
       const freshPaymentRow = recordResult.payment;
@@ -479,7 +539,11 @@ async function reusePendingOrder(
           input,
           emailVerified,
           reuseResult,
-          { providerReference: freshIntent.id, paymentId: freshPaymentRow.id },
+          {
+            providerReference: freshIntent.id,
+            paymentId: freshPaymentRow.id,
+            orderNumber: currentOrder.orderNumber,
+          },
         );
       }
 
@@ -792,29 +856,53 @@ export async function createCheckoutOrder(
     const preFingerprint = buildOrderFingerprint(preBuilt, input);
     const existingPending = preRead.activePendingOrder;
 
-    // 5. Inspect existing pending order OUTSIDE DB tx (PAYMENT_IN_PROGRESS before CHECKOUT_CHANGED)
-    if (existingPending) {
-      if (existingPending.checkoutFingerprint === preFingerprint) {
-        if (preBuilt.loweredToPersist.length > 0 && preRead.cartId) {
-          await deps.checkout.lowerCartItemQuantitiesSilently(
-            preRead.cartId,
-            preRead.cartUpdatedAt,
-            preBuilt.loweredToPersist,
-          );
-          throw checkoutChangedError(preBuilt.quote);
-        }
-        return reusePendingOrder(
-          deps,
-          userId,
-          input,
-          user.emailVerified,
-          existingPending,
-          user.email,
-          expectedTotalMinor,
-          preBuilt.quote,
+    // 5. Reuse an order whose fingerprint still matches.
+    if (
+      existingPending &&
+      existingPending.checkoutFingerprint === preFingerprint
+    ) {
+      if (preBuilt.loweredToPersist.length > 0 && preRead.cartId) {
+        await deps.checkout.lowerCartItemQuantitiesSilently(
+          preRead.cartId,
+          preRead.cartUpdatedAt,
+          preBuilt.loweredToPersist,
+        );
+        throw checkoutChangedError(preBuilt.quote);
+      }
+      return reusePendingOrder(
+        deps,
+        userId,
+        input,
+        user.emailVerified,
+        existingPending,
+        user.email,
+        expectedTotalMinor,
+        preBuilt.quote,
+      );
+    }
+
+    // 6. Check quote drift before touching Stripe so a request that cannot
+    //    replace the order never cancels the existing payment attempt. Still
+    //    re-checked inside the lock. `assertNoPendingPaymentInProgress` keeps
+    //    AC-8 ordering (PAYMENT_IN_PROGRESS before CHECKOUT_CHANGED).
+    if (
+      preBuilt.loweredToPersist.length > 0 ||
+      preBuilt.totalMinor !== expectedTotalMinor
+    ) {
+      await assertNoPendingPaymentInProgress(deps, existingPending);
+      if (preBuilt.loweredToPersist.length > 0 && preRead.cartId) {
+        await deps.checkout.lowerCartItemQuantitiesSilently(
+          preRead.cartId,
+          preRead.cartUpdatedAt,
+          preBuilt.loweredToPersist,
         );
       }
+      throw checkoutChangedError(preBuilt.quote);
+    }
 
+    // 7. Inspect and cancel the existing order's PaymentIntent at Stripe
+    //    OUTSIDE the DB tx now that a replacement is actually possible.
+    if (existingPending) {
       const newlyCancelled = await cancelPriorPendingIntentsAtStripe(
         deps,
         existingPending,
@@ -826,22 +914,7 @@ export async function createCheckoutOrder(
       replacedOrderId = existingPending.id;
     }
 
-    // 6. Check quote drift before entering lock if obvious (still re-checked inside lock)
-    if (
-      preBuilt.loweredToPersist.length > 0 ||
-      preBuilt.totalMinor !== expectedTotalMinor
-    ) {
-      if (preBuilt.loweredToPersist.length > 0 && preRead.cartId) {
-        await deps.checkout.lowerCartItemQuantitiesSilently(
-          preRead.cartId,
-          preRead.cartUpdatedAt,
-          preBuilt.loweredToPersist,
-        );
-      }
-      throw checkoutChangedError(preBuilt.quote);
-    }
-
-    // 7. Lock customer cart row, re-validate, reserve stock in sorted variantId order, commit order
+    // 8. Lock customer cart row, re-validate, reserve stock in sorted variantId order, commit order
     type LockOutcome =
       | { kind: "CREATED"; order: OrderRecord }
       | {
@@ -1095,6 +1168,7 @@ export async function createCheckoutOrder(
         order.id,
         intent.id,
         recordResult.payment.id,
+        order.orderNumber,
       );
       if (
         reloaded &&
@@ -1136,11 +1210,12 @@ export async function createCheckoutOrder(
         user.emailVerified,
         intent,
         recordResult,
+        order.orderNumber,
       );
     }
 
     if (!intent.clientSecret) {
-      await deps.gateway.cancelPaymentIntent(intent.id).catch(() => undefined);
+      await cancelIntentAndLog(deps, order.orderNumber, intent.id);
       await deps.checkout.cancelPendingOrderAndReleaseStock({
         orderId: order.id,
         reason: "PAYMENT_FAILED",

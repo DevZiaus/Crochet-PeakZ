@@ -15,7 +15,13 @@ SET
     "countries" = ARRAY['BD']::TEXT[],
     "is_active" = true,
     "updated_at" = CURRENT_TIMESTAMP
-WHERE "name" = 'Domestic BD';
+WHERE "name" = 'Domestic BD'
+    AND "countries" = ARRAY['BD']::TEXT[]
+    AND "base_rate_bdt" = 80.00
+    AND "base_rate_usd" = 0.00
+    AND "per_item_rate_bdt" = 20.00
+    AND "per_item_rate_usd" = 0.00
+    AND "is_active" = true;
 
 INSERT INTO "shipping_zones" (
     "id",

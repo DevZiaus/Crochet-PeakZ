@@ -6,7 +6,14 @@ import type { TokenService } from "../../domain/ports/token-service.js";
 import type { FakeStripeGateway } from "../../test-support/fake-stripe-gateway.js";
 import { createRequireAuth } from "../auth/auth-middleware.js";
 import { createProxyGuard } from "../auth/proxy-guard.js";
+import { createRateLimit } from "../auth/rate-limit.js";
 import { AppError } from "../middleware/errorHandler.js";
+
+/** Per user rate limit for the fake Stripe event trigger endpoint. */
+export const STRIPE_TEST_SUPPORT_RATE_LIMIT = {
+  windowMs: 60_000,
+  max: 10,
+} as const;
 
 /** Configuration for the test only fake Stripe event trigger router. */
 export interface StripeTestSupportRouterOptions {
@@ -15,6 +22,8 @@ export interface StripeTestSupportRouterOptions {
   tokens: TokenService;
   proxySharedSecret: string;
   webAppUrl: string;
+  trustedProxyHops: number;
+  rateLimitNow?: () => number;
 }
 
 /**
@@ -35,9 +44,20 @@ export function createStripeTestSupportRouter(
     }),
   );
 
+  const eventLimiter = createRateLimit({
+    ...STRIPE_TEST_SUPPORT_RATE_LIMIT,
+    key: (req) => `user:${req.auth?.userId ?? "anon"}`,
+    clientIp: {
+      trustedHops: options.trustedProxyHops,
+      proxySharedSecret: options.proxySharedSecret,
+    },
+    ...(options.rateLimitNow ? { now: options.rateLimitNow } : {}),
+  });
+
   router.post(
     "/events",
     createRequireAuth(options.tokens),
+    eventLimiter,
     (req, res, next) => {
       const parsed = fakeStripeEventBodySchema.safeParse(req.body);
       if (!parsed.success) {
