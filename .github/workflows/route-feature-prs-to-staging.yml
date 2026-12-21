@@ -1,5 +1,8 @@
 name: Route feature PRs to staging
 
+# Retarget feature PRs opened against main to staging. Only a PR from the
+# staging branch itself is left on main (the staging to main release path).
+
 on:
   pull_request_target:
     types:
@@ -9,12 +12,19 @@ on:
       - main
 
 permissions:
+  contents: read
   pull-requests: write
+
+concurrency:
+  group: route-feature-prs-to-staging-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   retarget:
     name: Retarget PR to staging
-    if: github.event.pull_request.head.ref != 'staging' || github.event.pull_request.head.repo.full_name != github.repository
+    if: >-
+      github.event.pull_request.head.ref != 'staging' ||
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
