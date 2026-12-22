@@ -109,13 +109,15 @@ _Choices recorded here. `/develop tooling` installs them._
 - **Testing**: Vitest (unit/integration), React Testing Library (components), Playwright (E2E, including axe-core accessibility assertions)
 - **Auth test isolation**: never call live Google, Facebook, or Resend from tests. OAuth tests use the local mock provider in `apps/api/src/test-support/mock-oauth-provider.ts`; email tests assert the envelope handed to the Resend transport. Manual steps are in `README.md` and `docs/deployment.md`.
 - **Payments test isolation**: never call live Stripe from tests. Set `STRIPE_TRANSPORT=fake` on both the API and web servers; API tests use `apps/api/src/test-support/fake-stripe-gateway.ts`, and end to end runs drive outcomes through `POST /api/test-support/stripe/events`. Manual steps are in `docs/specs/0009-checkout-stripe-payment/verify.md`.
-- **CI**: GitHub Actions (lint, typecheck, test, and Playwright E2E against PostgreSQL on pull requests and pushes to main)
+- **CI**: GitHub Actions (lint, typecheck, test, and Playwright E2E against PostgreSQL on pull requests and pushes to `staging` and `main`)
 
 ## Git
 
 - integration: on
 - branch prefix: feat/
 - commit: per-milestone
+- branches: `main` is production and the GitHub default branch; `staging` is the integration and testing branch
+- PR flow: feature PRs target `staging` (the `Staging Guard` workflow retargets PRs opened against other branches and comments why); only `staging` may open a PR into `main`, guarded by the `Require staging source` check and required CI checks
 
 ## Personal notes
 
