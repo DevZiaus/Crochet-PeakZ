@@ -433,19 +433,9 @@ async function main(): Promise<void> {
     const existingZone = await prisma.shippingZone.findFirst({
       where: { name: zone.name },
     });
-    if (existingZone) {
-      await prisma.shippingZone.update({
-        where: { id: existingZone.id },
-        data: {
-          countries: zone.countries,
-          baseRateBdt: zone.baseRateBdt,
-          baseRateUsd: zone.baseRateUsd,
-          perItemRateBdt: zone.perItemRateBdt,
-          perItemRateUsd: zone.perItemRateUsd,
-          isActive: true,
-        },
-      });
-    } else {
+    // Create defaults only when missing: an operator may have repriced or
+    // disabled a zone, and re seeding must not silently overwrite that.
+    if (!existingZone) {
       await prisma.shippingZone.create({
         data: zone,
       });

@@ -1676,7 +1676,10 @@ describeWithDatabase("Checkout and Stripe API + PostgreSQL integration", () => {
     fakeGateway.setRefundInterceptor(null);
 
     expect(res1.status).toBe(200);
-    expect(res2.status).toBe(200);
+    // A duplicate that arrives while the first delivery is still in flight is
+    // answered 500 so Stripe retries after the grace window instead of treating
+    // the event as delivered.
+    expect(res2.status).toBe(500);
 
     const finalOrder = await checkoutRepo.findOrderByNumber(
       created.orderNumber,

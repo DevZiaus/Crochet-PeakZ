@@ -215,6 +215,7 @@ export function CheckoutClient({
   // Merge wait synchronization state (AC-2)
   const cartReady = cart ? cart.accountReady : true;
   const cartMergeVersion = cart?.mergeVersion ?? 0;
+  const cartMergeFailed = cart?.mergeFailed ?? false;
   const initialEmptyCart = initialPayload.quote.lines.length === 0;
   const [handledMergeVersion, setHandledMergeVersion] = useState(
     initialEmptyCart ? 0 : cartMergeVersion,
@@ -376,6 +377,7 @@ export function CheckoutClient({
 
   const shouldRedirectToCart =
     cartReady &&
+    !cartMergeFailed &&
     !needsMergeRequote &&
     !mergeRequoteFailed &&
     !requoting &&
@@ -656,6 +658,16 @@ export function CheckoutClient({
     }
   }
 
+  // Retry a failed sign in visitor cart merge so the guest lines reach the
+  // server cart before checkout reads a quote.
+  const handleRetryCartSync = useCallback(async (): Promise<void> => {
+    await cart?.refreshCart();
+  }, [cart]);
+
+  const retryingCartSync = cartMergeFailed
+    ? Boolean(cart?.revalidating)
+    : requoting;
+
   // Show skeleton while waiting for initial visitor cart merge or during redirect to /cart.
   if (
     (!cartReady && hasCartBlocker) ||
@@ -665,9 +677,10 @@ export function CheckoutClient({
     return <CheckoutSkeleton />;
   }
 
-  // If the post merge requote failed while our quote is still the stale pre merge empty quote,
-  // keep a clear retryable checkout error instead of redirecting to /cart (AC-2).
-  if (mergeRequoteFailed && hasCartBlocker) {
+  // If the sign in cart merge failed, or the post merge requote failed while
+  // our quote is still the stale pre merge empty quote, keep a clear retryable
+  // checkout error instead of redirecting to /cart (AC-2).
+  if (cartMergeFailed || (mergeRequoteFailed && hasCartBlocker)) {
     return (
       <Container className="py-10 sm:py-14">
         <div className="mx-auto max-w-3xl space-y-6">
@@ -697,24 +710,30 @@ export function CheckoutClient({
                 />
                 <div className="space-y-1">
                   <p className="font-semibold">
-                    Could not load your updated cart for checkout
+                    {cartMergeFailed
+                      ? "Could not merge your saved cart into this account"
+                      : "Could not load your updated cart for checkout"}
                   </p>
                   <p>
-                    {requoteError ??
-                      "Could not refresh shipping and totals. Try again."}
+                    {cartMergeFailed
+                      ? "Your browser cart items are still saved. Try again before paying."
+                      : (requoteError ??
+                        "Could not refresh shipping and totals. Try again.")}
                   </p>
                 </div>
               </div>
               <Button
                 type="button"
                 variant="outline"
-                disabled={requoting}
+                disabled={retryingCartSync}
                 onClick={() => {
-                  void handleRetryRequote();
+                  void (cartMergeFailed
+                    ? handleRetryCartSync()
+                    : handleRetryRequote());
                 }}
                 className="min-h-[44px] shrink-0 bg-card text-foreground"
               >
-                {requoting ? (
+                {retryingCartSync ? (
                   <>
                     <Loader2
                       className="size-4 animate-spin"
@@ -743,6 +762,7 @@ export function CheckoutClient({
     cartUnavailableAfterDrift ||
     !cartReady ||
     needsMergeRequote ||
+    cartMergeFailed ||
     mergeRequoteFailed ||
     requoting ||
     quoteStale;

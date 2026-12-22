@@ -190,6 +190,25 @@ async function handleOrphanedIntentAndThrow(
   throw checkoutChangedError(latestQuote);
 }
 
+/**
+ * Logs a failed opportunistic confirmation triggered during order creation.
+ *
+ * These paths already answer `PAYMENT_IN_PROGRESS` and let the status read or
+ * webhook reconcile retry, but the original failure would otherwise be silent.
+ */
+function logConfirmDuringCreateFailure(
+  deps: CheckoutUseCaseDependencies,
+  orderNumber: string,
+  paymentIntentId: string,
+  error: unknown,
+): void {
+  deps.logger.warn("checkout.confirm_during_create_failed", {
+    orderNumber,
+    paymentIntentId,
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
 async function tryLoadFreshCheckoutQuote(
   deps: CheckoutUseCaseDependencies,
   userId: string,
@@ -409,7 +428,14 @@ async function reusePendingOrder(
           amountReceivedMinor: intent.amountReceived,
           currency: intent.currency,
           source: "reconcile",
-        }).catch(() => undefined);
+        }).catch((error: unknown) => {
+          logConfirmDuringCreateFailure(
+            deps,
+            currentOrder.orderNumber,
+            intent.id,
+            error,
+          );
+        });
       }
       throw paymentInProgressError(currentOrder.orderNumber);
     }
@@ -608,7 +634,14 @@ async function reusePendingOrder(
           amountReceivedMinor: verifiedIntent.amountReceived,
           currency: verifiedIntent.currency,
           source: "reconcile",
-        }).catch(() => undefined);
+        }).catch((error: unknown) => {
+          logConfirmDuringCreateFailure(
+            deps,
+            currentOrder.orderNumber,
+            verifiedIntent.id,
+            error,
+          );
+        });
       }
       throw paymentInProgressError(currentOrder.orderNumber);
     }
@@ -706,7 +739,14 @@ async function cancelPriorPendingIntentsAtStripe(
           amountReceivedMinor: current.amountReceived,
           currency: current.currency,
           source: "reconcile",
-        }).catch(() => undefined);
+        }).catch((error: unknown) => {
+          logConfirmDuringCreateFailure(
+            deps,
+            priorOrder.orderNumber,
+            current.id,
+            error,
+          );
+        });
       }
       throw paymentInProgressError(priorOrder.orderNumber);
     }
@@ -771,7 +811,14 @@ async function assertNoPendingPaymentInProgress(
         amountReceivedMinor: current.amountReceived,
         currency: current.currency,
         source: "reconcile",
-      }).catch(() => undefined);
+      }).catch((error: unknown) => {
+        logConfirmDuringCreateFailure(
+          deps,
+          pendingOrder.orderNumber,
+          current.id,
+          error,
+        );
+      });
     }
     throw paymentInProgressError(pendingOrder.orderNumber);
   }

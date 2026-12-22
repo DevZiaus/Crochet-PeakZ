@@ -201,7 +201,7 @@ Checkout wizard: address entry, shipping calculation (flat rate for now), order 
   - [x] Full test pass: PostgreSQL concurrency and webhook suites, fake payment form and test events route, component tests, and Playwright end to end run with axe checks (AC-1, AC-8, AC-9, AC-10, AC-11, AC-12, AC-13, AC-14, AC-18, AC-19)
 - [x] Verify it: `/check verify checkout & Stripe payment`
 - [x] Test it: `/test checkout & Stripe payment`
-- [x] Review it (fresh model): `/check review checkout & Stripe payment`
+- [x] Review it (fresh model): `/check review checkout & Stripe payment` (`docs/reviews/2026-12-22-feat-checkout-stripe-payment-muse.md`)
 - [x] Document it: `/document checkout & Stripe payment`
 
 ### 10. Order confirmation & tracking

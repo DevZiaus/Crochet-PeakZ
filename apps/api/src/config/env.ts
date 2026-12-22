@@ -198,11 +198,19 @@ function parseStripeConfig(
   nodeEnv: NodeEnv,
 ): StripeConfig {
   const transport = parseStripeTransport(source["STRIPE_TRANSPORT"], nodeEnv);
-  const secretKey = parseStripeCredential(source, "STRIPE_SECRET_KEY", nodeEnv);
+  const secretKey = parseStripeCredential(
+    source,
+    "STRIPE_SECRET_KEY",
+    nodeEnv,
+    /^(?:sk|rk)_(?:test|live)_/,
+    "a Stripe secret key starting with sk_test_, sk_live_, rk_test_, or rk_live_",
+  );
   const webhookSecret = parseStripeCredential(
     source,
     "STRIPE_WEBHOOK_SECRET",
     nodeEnv,
+    /^whsec_/,
+    "a Stripe webhook signing secret starting with whsec_",
   );
 
   return {
@@ -243,6 +251,8 @@ function parseStripeCredential(
   source: NodeJS.ProcessEnv,
   name: string,
   nodeEnv: NodeEnv,
+  productionPattern: RegExp,
+  productionExpectation: string,
 ): string | null {
   const value = source[name]?.trim();
   const isMissingOrPlaceholder =
@@ -255,6 +265,12 @@ function parseStripeCredential(
       );
     }
     return null;
+  }
+
+  if (nodeEnv === "production" && !productionPattern.test(value)) {
+    throw new Error(
+      `Invalid environment variable: ${name}. Expected ${productionExpectation} in production.`,
+    );
   }
 
   return value;

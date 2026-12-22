@@ -34,6 +34,18 @@ export class WebhookSignatureError extends Error {
 }
 
 /**
+ * Thrown when a duplicate webhook delivery arrives while the first claim for
+ * the same event is still in flight, so the route answers a transient 5xx and
+ * Stripe retries after the grace window instead of treating the event as done.
+ */
+export class WebhookInProgressError extends Error {
+  constructor() {
+    super("Stripe webhook event is already being processed.");
+    this.name = "WebhookInProgressError";
+  }
+}
+
+/**
  * Thrown inside a stock reservation transaction when a conditional stock
  * decrement affects 0 rows so the repository rolls back the transaction cleanly.
  */

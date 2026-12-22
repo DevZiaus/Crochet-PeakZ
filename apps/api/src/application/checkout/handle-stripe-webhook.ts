@@ -9,12 +9,15 @@ import {
   confirmPayment,
   type ConfirmPaymentDependencies,
 } from "./confirm-payment.js";
+import { WebhookInProgressError } from "./errors.js";
 
 /**
  * Verifies, deduplicates, and dispatches an inbound Stripe webhook delivery.
  *
  * - Missing or invalid signature throws `WebhookSignatureError` (400, nothing written).
  * - Duplicate processed events answer 200 without changes.
+ * - Duplicate deliveries still in flight throw `WebhookInProgressError` (500)
+ *   so Stripe retries after the grace window instead of marking the event done.
  * - Unhandled event types, missing orders, and mismatches mark `processedAt`
  *   and answer 200.
  * - Transient processing errors propagate (500) leaving `processedAt` null so
@@ -47,7 +50,11 @@ export async function handleStripeWebhook(
       eventId: event.id,
       type: event.type,
     });
-    return { received: true };
+    // A 2xx would tell Stripe this event is delivered while the first delivery
+    // is still running. If that delivery dies before marking the row processed,
+    // no retry would remain. Fail transiently so Stripe retries after the grace
+    // window, when the row is reclaimed as RETRY_UNPROCESSED.
+    throw new WebhookInProgressError();
   }
 
   const intent = event.paymentIntent;

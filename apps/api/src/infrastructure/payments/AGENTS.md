@@ -25,6 +25,7 @@ Stripe payment integration for checkout. `src/infrastructure/payments/` implemen
 - **Idempotency**: PaymentIntent creation and refunds send caller supplied idempotency keys. The adapter never invents or changes them.
 - **Error mapping**: Stripe `amount_too_small` becomes `PaymentAmountTooSmallError`; all other Stripe API failures become `PaymentProviderError`. Webhook verification failures become `WebhookSignatureError` without exposing the secret.
 - **Webhook normalization**: `verifyWebhookEvent` checks the raw body against the `stripe-signature` header and returns the event id, type, `createdAt` from Stripe seconds, and a PaymentIntent or Refund snapshot only for handled event types.
+- **Webhook dedupe**: a processed event answers 200 without changes. A duplicate that arrives while the first claim is still inside `WEBHOOK_CLAIM_IN_FLIGHT_GRACE_MS` throws `WebhookInProgressError` so the route answers 500 and Stripe retries after the grace window; a stale unprocessed claim is reclaimed as `RETRY_UNPROCESSED`.
 - **Payment mode**: `resolveApiPaymentMode` in `src/config/env.ts` returns `fake` for `STRIPE_TRANSPORT=fake`, `stripe` when both Stripe secrets are real, and `disabled` otherwise.
 - **Expiry sweep**: `startOrderExpirySweep` ticks every `EXPIRY_SWEEP_INTERVAL_MS` (60 seconds), skips a tick while the previous one runs, unrefs its timer, and `stop()` waits for the active tick. Tick failures log `checkout.expiry_sweep_tick_failed` and retry on the next tick.
 

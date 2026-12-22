@@ -413,6 +413,36 @@ describe("loadEnv Stripe configuration", () => {
     expect(resolveApiPaymentMode(prod.stripe)).toBe("stripe");
   });
 
+  it("rejects malformed Stripe credentials in production", () => {
+    expect(() =>
+      loadEnv({
+        ...baseEnv,
+        NODE_ENV: "production",
+        STRIPE_SECRET_KEY: "stripe-secret-typo",
+        STRIPE_WEBHOOK_SECRET: "whsec_live_secret",
+      }),
+    ).toThrow(/Invalid environment variable: STRIPE_SECRET_KEY/);
+
+    expect(() =>
+      loadEnv({
+        ...baseEnv,
+        NODE_ENV: "production",
+        STRIPE_SECRET_KEY: "sk_live_real_key",
+        STRIPE_WEBHOOK_SECRET: "webhook-secret-typo",
+      }),
+    ).toThrow(/Invalid environment variable: STRIPE_WEBHOOK_SECRET/);
+  });
+
+  it("accepts restricted and test Stripe key prefixes in production", () => {
+    const prod = loadEnv({
+      ...baseEnv,
+      NODE_ENV: "production",
+      STRIPE_SECRET_KEY: "rk_live_restricted_key",
+      STRIPE_WEBHOOK_SECRET: "whsec_live_secret",
+    });
+    expect(resolveApiPaymentMode(prod.stripe)).toBe("stripe");
+  });
+
   it("rejects unknown STRIPE_TRANSPORT values", () => {
     expect(() =>
       loadEnv({

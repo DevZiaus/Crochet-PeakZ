@@ -1,6 +1,9 @@
 import express, { Router } from "express";
 import type { ConfirmPaymentDependencies } from "../../application/checkout/confirm-payment.js";
-import { WebhookSignatureError } from "../../application/checkout/errors.js";
+import {
+  WebhookInProgressError,
+  WebhookSignatureError,
+} from "../../application/checkout/errors.js";
 import { handleStripeWebhook } from "../../application/checkout/handle-stripe-webhook.js";
 import { AppError } from "../middleware/errorHandler.js";
 
@@ -48,6 +51,14 @@ export function createStripeWebhookRouter(
             next(
               new AppError(400, error.message, {
                 code: "INVALID_WEBHOOK_SIGNATURE",
+              }),
+            );
+            return;
+          }
+          if (error instanceof WebhookInProgressError) {
+            next(
+              new AppError(500, error.message, {
+                code: "WEBHOOK_IN_PROGRESS",
               }),
             );
             return;

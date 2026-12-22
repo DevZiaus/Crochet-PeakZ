@@ -646,6 +646,112 @@ describe("CheckoutClient component", () => {
     }
   });
 
+  it("keeps a retryable error instead of redirecting to /cart when the sign in cart merge fails on an initially empty quote (AC-2, AC-11)", async () => {
+    const user = userEvent.setup();
+    const productId = "0194f3e0-1111-7abc-8def-012345678901";
+    const variantId = "0194f3e0-2222-7abc-8def-012345678902";
+    const customer: AuthUser = {
+      id: "0194f3e0-3333-7abc-8def-012345678903",
+      name: "Nadia Rahman",
+      email: "nadia@example.com",
+      role: "CUSTOMER",
+      avatarUrl: null,
+      emailVerified: true,
+    };
+
+    useGuestCartStore.getState().clearGuestCart();
+    useGuestCartStore.getState().addOrIncrementLine(productId, variantId);
+
+    const mergedPayload = makePayload();
+    let mergeAttempts = 0;
+
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      if (url.includes("/api/auth/me")) {
+        return Promise.resolve(jsonResponse(customer));
+      }
+      if (url.includes("/api/cart/merge")) {
+        mergeAttempts += 1;
+        if (mergeAttempts === 1) {
+          return Promise.resolve(
+            jsonResponse(
+              {
+                error: {
+                  message: "Temporary cart outage",
+                  statusCode: 503,
+                },
+              },
+              503,
+            ),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            data: {
+              lines: mergedPayload.quote.lines.map(
+                ({ lineTotal: _lineTotal, ...cartLine }) => cartLine,
+              ),
+              adjustments: [],
+            },
+          }),
+        );
+      }
+      if (url.includes("/api/checkout")) {
+        return Promise.resolve(jsonResponse({ data: mergedPayload }));
+      }
+      return Promise.resolve(jsonResponse({ data: { lines: [] } }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      render(
+        <SessionProvider>
+          <CartProvider>
+            <CurrencyProvider currency="BDT">
+              <CheckoutClient
+                initialPayload={makePayload({
+                  quote: {
+                    lines: [],
+                    subtotal: 0,
+                    total: 170,
+                    blockers: ["CART_EMPTY"],
+                  },
+                })}
+                effectivePaymentMode="fake"
+                stripePublishableKey={null}
+              />
+            </CurrencyProvider>
+          </CartProvider>
+        </SessionProvider>,
+      );
+
+      // A failed merge must show a retryable error and MUST NOT redirect to /cart
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /Could not merge your saved cart/i,
+      );
+      expect(mockReplace).not.toHaveBeenCalled();
+
+      // Try again retries the merge, requotes, and renders the merged cart
+      await user.click(screen.getByRole("button", { name: /Try again/i }));
+
+      expect(
+        await screen.findByText("Sunflower Amigurumi Bear"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Pay ৳1,970/ }),
+      ).toBeInTheDocument();
+      expect(mockReplace).not.toHaveBeenCalled();
+    } finally {
+      useGuestCartStore.getState().clearGuestCart();
+    }
+  });
+
   it("requotes and surfaces the drift alert when 409 CHECKOUT_CHANGED omits details.quote", async () => {
     const user = userEvent.setup();
     const baseLine = makePayload().quote.lines[0];

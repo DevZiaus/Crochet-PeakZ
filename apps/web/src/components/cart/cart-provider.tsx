@@ -80,6 +80,8 @@ export interface CartContextValue {
   accountReady: boolean;
   /** Monotonic counter incremented each time a visitor cart merge completes. */
   mergeVersion: number;
+  /** True when the sign in visitor cart merge failed and browser lines are still pending. */
+  mergeFailed: boolean;
   /** Total item count displayed on the header badge. */
   itemCount: number;
   /** Live resolved cart lines ordered newest first. */
@@ -186,6 +188,7 @@ export function CartProvider({ children }: CartProviderProps) {
   const [accountLoaded, setAccountLoaded] = useState(false);
   const [accountSyncSettled, setAccountSyncSettled] = useState(false);
   const [mergeVersion, setMergeVersion] = useState(0);
+  const [mergeFailed, setMergeFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [revalidating, setRevalidating] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -361,6 +364,7 @@ export function CartProvider({ children }: CartProviderProps) {
       const { guestCartId, lines: localLines } = useGuestCartStore.getState();
 
       if (localLines.length === 0) {
+        setMergeFailed(false);
         await loadAccountCart(showSkeleton);
         return;
       }
@@ -389,6 +393,7 @@ export function CartProvider({ children }: CartProviderProps) {
         setAccountLoaded(true);
         setAccountSyncSettled(true);
         setMergeVersion((version) => version + 1);
+        setMergeFailed(false);
         setLoadError(false);
         broadcastAccountSync(userId);
 
@@ -408,6 +413,7 @@ export function CartProvider({ children }: CartProviderProps) {
         }
         // Keep browser cart intact so the next load or retry merges it (AC-11).
         setLoadError(true);
+        setMergeFailed(true);
       } finally {
         if (requestId === requestCounterRef.current) {
           setAccountSyncSettled(true);
@@ -464,6 +470,7 @@ export function CartProvider({ children }: CartProviderProps) {
           updateResolvedLines([]);
           setAccountLoaded(false);
           setAccountSyncSettled(false);
+          setMergeFailed(false);
           setLoweredNotices({});
           setAtLimitVariantId(null);
           void syncOrMergeAccountCart(activeUserId, true);
@@ -497,6 +504,7 @@ export function CartProvider({ children }: CartProviderProps) {
         setAtLimitVariantId(null);
         setMergeAdjustments([]);
         setLoadError(false);
+        setMergeFailed(false);
         setLoading(false);
         setRevalidating(false);
       });
@@ -1030,6 +1038,7 @@ export function CartProvider({ children }: CartProviderProps) {
       hydrated,
       accountReady,
       mergeVersion,
+      mergeFailed,
       itemCount,
       lines,
       loading,
@@ -1059,6 +1068,7 @@ export function CartProvider({ children }: CartProviderProps) {
       hydrated,
       accountReady,
       mergeVersion,
+      mergeFailed,
       itemCount,
       lines,
       loading,
