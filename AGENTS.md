@@ -116,7 +116,7 @@ _Choices recorded here. `/develop tooling` installs them._
 - branch prefix: feat/
 - commit: per-milestone
 - branches: `main` is production and the GitHub default branch; `staging` is the integration and testing branch
-- PR flow: feature PRs target `staging` (a workflow retargets other branches opened against `main`); only `staging` may open a PR into `main`, guarded by the `Require staging source` check and required CI checks
+- PR flow: feature PRs target `staging` (the `Staging Guard` workflow retargets PRs opened against other branches and comments why); only `staging` may open a PR into `main`, guarded by the `Require staging source` check and required CI checks
 
 ## Personal notes
 
