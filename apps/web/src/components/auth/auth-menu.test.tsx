@@ -145,8 +145,25 @@ describe("AuthMenu", () => {
     render(<AuthMenu />);
 
     expect(
-      screen.getByRole("button", { name: "Account menu for Ada Lovelace" }),
+      screen.getByRole("button", {
+        name: "AL · Account menu for Ada Lovelace",
+      }),
     ).toBeInTheDocument();
+  });
+
+  it("includes the visible initials in the accessible name (WCAG 2.5.3)", () => {
+    mockedUseSession.mockReturnValue(session({ user: customer }));
+
+    render(<AuthMenu />);
+
+    const trigger = screen.getByRole("button", {
+      name: "AL · Account menu for Ada Lovelace",
+    });
+    expect(trigger).toHaveAccessibleName();
+    expect(trigger.textContent).toBe("AL");
+    expect(trigger.getAttribute("aria-label")).toContain(
+      trigger.textContent ?? "",
+    );
   });
 
   it("renders the avatar initials as real text with accessible contrast", () => {
@@ -165,7 +182,9 @@ describe("AuthMenu", () => {
 
     render(<AuthMenu />);
     await user.click(
-      screen.getByRole("button", { name: "Account menu for Ada Lovelace" }),
+      screen.getByRole("button", {
+        name: "AL · Account menu for Ada Lovelace",
+      }),
     );
 
     expect(await screen.findByText("ada@example.com")).toBeInTheDocument();
@@ -178,7 +197,9 @@ describe("AuthMenu", () => {
 
     render(<AuthMenu />);
     await user.click(
-      screen.getByRole("button", { name: "Account menu for Ada Lovelace" }),
+      screen.getByRole("button", {
+        name: "AL · Account menu for Ada Lovelace",
+      }),
     );
     await screen.findByText("ada@example.com");
 
@@ -193,7 +214,7 @@ describe("AuthMenu", () => {
 
     render(<AuthMenu />);
     await user.click(
-      screen.getByRole("button", { name: "Account menu for PeakZ Admin" }),
+      screen.getByRole("button", { name: "PA · Account menu for PeakZ Admin" }),
     );
 
     const adminLink = await screen.findByRole("menuitem", {
@@ -208,7 +229,9 @@ describe("AuthMenu", () => {
 
     render(<AuthMenu />);
     await user.click(
-      screen.getByRole("button", { name: "Account menu for Ada Lovelace" }),
+      screen.getByRole("button", {
+        name: "AL · Account menu for Ada Lovelace",
+      }),
     );
     await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
 
@@ -228,7 +251,9 @@ describe("AuthMenu", () => {
 
     render(<AuthMenu />);
     await user.click(
-      screen.getByRole("button", { name: "Account menu for Ada Lovelace" }),
+      screen.getByRole("button", {
+        name: "AL · Account menu for Ada Lovelace",
+      }),
     );
     await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
 
@@ -246,7 +271,9 @@ describe("AuthMenu", () => {
 
     render(<AuthMenu />);
     await user.click(
-      screen.getByRole("button", { name: "Account menu for Ada Lovelace" }),
+      screen.getByRole("button", {
+        name: "AL · Account menu for Ada Lovelace",
+      }),
     );
     await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
 
@@ -275,7 +302,7 @@ describe("AuthMenu", () => {
 
     render(<AuthMenu />);
     const trigger = screen.getByRole("button", {
-      name: "Account menu for Ada Lovelace",
+      name: "AL · Account menu for Ada Lovelace",
     });
     await user.click(trigger);
     await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
@@ -306,7 +333,9 @@ describe("AuthMenu", () => {
       name: "Outside action",
     });
     await user.click(
-      screen.getByRole("button", { name: "Account menu for Ada Lovelace" }),
+      screen.getByRole("button", {
+        name: "AL · Account menu for Ada Lovelace",
+      }),
     );
 
     const menu = await screen.findByRole("menu");

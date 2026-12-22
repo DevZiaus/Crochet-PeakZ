@@ -132,7 +132,10 @@ function AccountMenu() {
         <Button
           variant="ghost"
           size="icon"
-          aria-label={`Account menu for ${user.name}`}
+          // The initials are visible text inside the button, so they lead the
+          // accessible name. WCAG 2.5.3 (label in name) requires the visible
+          // text to appear in the name a speech or voice user sees on screen.
+          aria-label={`${initials(user.name)} · Account menu for ${user.name}`}
           className="min-h-[44px] min-w-[44px]"
         >
           <Avatar size="sm">

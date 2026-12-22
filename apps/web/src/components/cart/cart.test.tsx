@@ -492,7 +492,9 @@ describe("Shopping cart UI and provider integration", () => {
     ).toBeInTheDocument();
 
     await user.click(
-      screen.getByRole("button", { name: "Account menu for Nadia Rahman" }),
+      screen.getByRole("button", {
+        name: "NR · Account menu for Nadia Rahman",
+      }),
     );
     await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
 
