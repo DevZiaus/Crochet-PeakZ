@@ -180,3 +180,48 @@ export const OrderStatus = {
 
 /** Union type of order status lifecycle states. Mirrors the Prisma `OrderStatus` enum. */
 export type OrderStatus = (typeof OrderStatus)[keyof typeof OrderStatus];
+
+/**
+ * Reason an order was cancelled before fulfillment.
+ * Mirrors the Prisma `OrderCancelReason` enum.
+ */
+export const OrderCancelReason = {
+  EXPIRED: "EXPIRED",
+  REPLACED: "REPLACED",
+  PAYMENT_FAILED: "PAYMENT_FAILED",
+  PAYMENT_MISMATCH: "PAYMENT_MISMATCH",
+} as const;
+
+/** Union type of order cancellation reasons. Mirrors the Prisma `OrderCancelReason` enum. */
+export type OrderCancelReason =
+  (typeof OrderCancelReason)[keyof typeof OrderCancelReason];
+
+/**
+ * Lifecycle status of an individual payment attempt.
+ * Mirrors the Prisma `PaymentAttemptStatus` enum.
+ */
+export const PaymentAttemptStatus = {
+  PENDING: "PENDING",
+  SUCCEEDED: "SUCCEEDED",
+  FAILED: "FAILED",
+  CANCELLED: "CANCELLED",
+} as const;
+
+/** Union type of payment attempt statuses. Mirrors the Prisma `PaymentAttemptStatus` enum. */
+export type PaymentAttemptStatus =
+  (typeof PaymentAttemptStatus)[keyof typeof PaymentAttemptStatus];
+
+/**
+ * Lifecycle status of a refund issued against a succeeded payment attempt.
+ * Mirrors the Prisma `PaymentRefundStatus` enum.
+ */
+export const PaymentRefundStatus = {
+  PENDING: "PENDING",
+  SUCCEEDED: "SUCCEEDED",
+  FAILED: "FAILED",
+  CANCELED: "CANCELED",
+} as const;
+
+/** Union type of payment refund statuses. Mirrors the Prisma `PaymentRefundStatus` enum. */
+export type PaymentRefundStatus =
+  (typeof PaymentRefundStatus)[keyof typeof PaymentRefundStatus];

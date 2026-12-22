@@ -2,8 +2,8 @@
  * Prisma seed script for Crochet PeakZ.
  *
  * Loads realistic test data: 2 users (1 admin, 1 customer), 3 categories
- * (1 nested), 5 products with variants and images, 1 coupon, 1 shipping
- * zone, and 3 store settings entries.
+ * (1 nested), 5 products with variants and images, 1 coupon, 2 shipping
+ * zones, and 3 store settings entries.
  *
  * Satisfies AC-9 and AC-10 from spec 0002.
  */
@@ -408,24 +408,40 @@ async function main(): Promise<void> {
     `  Coupon: ${coupon.code} (${coupon.discountValue.toString()}% off)`,
   );
 
-  // Shipping zone
+  // Shipping zones
 
-  const existingZone = await prisma.shippingZone.findFirst({
-    where: { name: "Domestic BD" },
-  });
-  if (!existingZone) {
-    await prisma.shippingZone.create({
-      data: {
-        name: "Domestic BD",
-        countries: ["BD"],
-        baseRateBdt: 80.0,
-        baseRateUsd: 0.0,
-        perItemRateBdt: 20.0,
-        perItemRateUsd: 0.0,
-      },
+  const defaultZones = [
+    {
+      name: "Domestic BD",
+      countries: ["BD"],
+      baseRateBdt: 170.0,
+      baseRateUsd: 2.0,
+      perItemRateBdt: 0.0,
+      perItemRateUsd: 0.0,
+    },
+    {
+      name: "International",
+      countries: ["*"],
+      baseRateBdt: 2500.0,
+      baseRateUsd: 20.0,
+      perItemRateBdt: 0.0,
+      perItemRateUsd: 0.0,
+    },
+  ];
+
+  for (const zone of defaultZones) {
+    const existingZone = await prisma.shippingZone.findFirst({
+      where: { name: zone.name },
     });
+    // Create defaults only when missing: an operator may have repriced or
+    // disabled a zone, and re seeding must not silently overwrite that.
+    if (!existingZone) {
+      await prisma.shippingZone.create({
+        data: zone,
+      });
+    }
+    console.log(`  Shipping zone: ${zone.name}`);
   }
-  console.log("  Shipping zone: Domestic BD");
 
   // Store settings
 

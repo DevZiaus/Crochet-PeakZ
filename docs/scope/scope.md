@@ -19,7 +19,7 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 6   | Product catalog storefront         | Slice 1    | done    |
 | 7   | Currency switcher                  | Slice 1    | done    |
 | 8   | Shopping cart                      | Slice 1    | done    |
-| 9   | Checkout & Stripe payment          | Slice 1    | planned |
+| 9   | Checkout & Stripe payment          | Slice 1    | done    |
 | 10  | Order confirmation & tracking      | Slice 1    | planned |
 | 11  | PayPal integration                 | Slice 2    | planned |
 | 12  | SSLCommerz & COD                   | Slice 2    | planned |
@@ -185,13 +185,24 @@ Persistent client side shopping cart (Zustand) with variant selection, quantity 
 - [x] Review it (fresh model): `/check review shopping cart`
 - [x] Document it: `/document shopping cart`
 
-### 9. Checkout & Stripe payment · needs a decision · GA
+### 9. Checkout & Stripe payment · done · GA
 
 Checkout wizard: address entry, shipping calculation (flat rate for now), order summary, Stripe payment (Elements / Payment Intent API). Creates an order in PENDING_PAYMENT, processes the Stripe webhook, and moves to CONFIRMED on success.
 
 **Done when:** a customer can complete a real Stripe payment; the order record is created with correct amounts and currency; the webhook handler updates payment and order status; the customer sees a confirmation page.
 
-- [ ] Design it (spec): `/architect checkout & Stripe payment`
+- [x] Design it (spec): [0009](../specs/0009-checkout-stripe-payment/index.md)
+- [x] Build it: `/develop checkout & Stripe payment`
+  - Spec [0009](../specs/0009-checkout-stripe-payment/index.md) · code in `packages/shared/src/checkout/`, `apps/api/prisma/migrations/20261201071018_checkout_stripe_payment/`, `apps/api/src/{domain,application,presentation}/checkout/`, `apps/api/src/infrastructure/{database/checkout.repository.ts,payments/}`, `apps/api/src/test-support/fake-stripe-gateway.ts`, `apps/web/src/app/api/checkout/`, `apps/web/src/app/(storefront)/checkout/`, `apps/web/src/components/checkout/`, `apps/web/src/lib/checkout/`, `apps/web/src/proxy.ts`, `apps/web/src/instrumentation.ts`, `deploy/Caddyfile`, `deploy/nginx.conf.example`, `e2e/checkout.spec.ts`
+  - [x] Thin payment thread: migration and default zones, shared contracts, domain rules, Stripe gateway port, order creation, signed webhook, minimal `/checkout` and `/checkout/complete` (AC-1, AC-2, AC-4, AC-5, AC-7, AC-8, AC-12, AC-15, AC-16, AC-17, AC-19)
+  - [x] Address, pricing, and gating: `GET /api/checkout`, full address form and prefill, country and currency requote, drift 409 handling, email verification and disabled payments gates (AC-2, AC-3, AC-4, AC-5, AC-6, AC-8, AC-9, AC-17)
+  - [x] Lifecycle edges: fingerprint reuse and Stripe first replace, decline handling, 60 second expiry sweep with starvation protection, late success recovery and full reconcile (AC-10, AC-11, AC-13, AC-14, AC-15)
+  - [x] Completion, accessibility, and deployment: `/checkout/complete` copy, URL secret cleanup, cart refresh, rate limits, runtime web key check, proxy and deployment docs (AC-15, AC-16, AC-17, AC-18)
+  - [x] Full test pass: PostgreSQL concurrency and webhook suites, fake payment form and test events route, component tests, and Playwright end to end run with axe checks (AC-1, AC-8, AC-9, AC-10, AC-11, AC-12, AC-13, AC-14, AC-18, AC-19)
+- [x] Verify it: `/check verify checkout & Stripe payment`
+- [x] Test it: `/test checkout & Stripe payment`
+- [x] Review it (fresh model): `/check review checkout & Stripe payment` (`docs/reviews/2026-12-22-feat-checkout-stripe-payment-muse.md`)
+- [x] Document it: `/document checkout & Stripe payment`
 
 ### 10. Order confirmation & tracking
 

@@ -7,8 +7,8 @@ reference self-hosted deployment.
 
 ```
 Browser ──► reverse proxy (optional) ──► web (Next.js, :3000)
-                   │                         └──► /api/auth/*, /api/cart, /api/cart/* ──► api (Express, :4000)
-                   └──► other /api/* ───────────────────────────────────────────────────► api (Express, :4000)
+                   │                         └──► /api/auth/*, /api/cart*, /api/checkout* ──► api (Express, :4000)
+                   └──► /api/webhooks/* & other /api/* ─────────────────────────────────────► api (Express, :4000)
 
 api ──► PostgreSQL
 ```
@@ -40,14 +40,20 @@ openssl rand -hex 32   # JWT_SECRET
 openssl rand -hex 32   # JWT_REFRESH_SECRET (must differ from JWT_SECRET)
 openssl rand -hex 32   # PROXY_SHARED_SECRET
 openssl rand -hex 32   # POSTGRES_PASSWORD
-# Then fill in the real RESEND_API_KEY, EMAIL_FROM, and the four OAuth values.
+# Then fill in the real RESEND_API_KEY, EMAIL_FROM, the four OAuth values,
+# and the three Stripe values (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
+# NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).
 # OAuth variables are required even when you only use email and password sign in.
 
 docker compose up -d --build
 ```
 
-The API validates every auth variable at startup, so a placeholder in any of
-those fields, not just `POSTGRES_PASSWORD`, makes it exit immediately.
+Both the `api` and `web` containers run with `NODE_ENV=production` and validate
+their required variables at startup, so a placeholder in any auth field or any
+of the three Stripe variables (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
+`NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`), not just `POSTGRES_PASSWORD`, makes the
+stack exit immediately. See [Stripe checkout and payments](#stripe-checkout-and-payments-api-and-web)
+and [Stripe Dashboard setup](#stripe-dashboard-setup) for keys and webhook setup.
 
 That starts:
 
@@ -114,11 +120,12 @@ docker compose --profile proxy up -d --build
 ```
 
 The optional Caddy service in `docker-compose.yml` terminates TLS, sends
-`/api/auth/*`, `/api/cart`, and `/api/cart/*` (16 KB body cap) to the web server
-so the Next.js proxy can add the shared secret and relay session cookies, sends
-other `/api/*` requests to the API, and sends everything else to the web server.
-`deploy/Caddyfile` is the configuration. For Nginx, start from
-`deploy/nginx.conf.example`.
+`/api/auth/*`, `/api/cart`, `/api/cart/*`, `/api/checkout`, and `/api/checkout/*`
+(16 KB body cap for cart and checkout) to the web server so the Next.js proxy can
+add the shared secret and relay session cookies, sends `/api/webhooks/*` (1 MB,
+raw body untouched) and other `/api/*` requests directly to the API, and sends
+everything else to the web server. `deploy/Caddyfile` is the configuration. For
+Nginx, start from `deploy/nginx.conf.example`.
 
 > **Behind Cloudflare CDN on a VPS:** restrict inbound ports `80` and `443` on
 > the VPS firewall to Cloudflare's published IP ranges (or use Cloudflare Tunnel
@@ -145,7 +152,10 @@ Wildcards are rejected because the API enables credentialed CORS.
 - Build Command: `npm run build:shared && npm run build --workspace=@crochet-peakz/web`
 - Output Directory: `apps/web/.next`
 - Node.js: 24.x
-- Environment: `NEXT_PUBLIC_API_URL=https://api.example.com/api`
+- Environment: `NEXT_PUBLIC_API_URL=https://api.example.com/api`,
+  `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, and the auth proxy variables
+  (`API_INTERNAL_URL`, `PROXY_SHARED_SECRET`, `WEB_APP_URL`,
+  `TRUSTED_PROXY_HOPS`).
 - Vercel builds from the repository root, so the shared workspace package is available.
 
 ### Heroku (backend)
@@ -155,7 +165,12 @@ The Node.js buildpack path works without Docker:
 - `heroku-postbuild` builds the shared package and the API.
 - `Procfile` declares the release migration and the web process.
 - Config vars: `DATABASE_URL`, `CORS_ORIGIN`, `NODE_ENV=production`,
-  `TRUST_PROXY=1` (Heroku terminates TLS at its router), plus future secrets.
+  `TRUST_PROXY=1` (Heroku terminates TLS at its router), the required auth and
+  catalog variables (`JWT_SECRET`, `JWT_REFRESH_SECRET`, `PROXY_SHARED_SECRET`,
+  `WEB_APP_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `FACEBOOK_APP_ID`,
+  `FACEBOOK_APP_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM`,
+  `CLOUDINARY_CLOUD_NAME`), and Stripe keys (`STRIPE_SECRET_KEY`,
+  `STRIPE_WEBHOOK_SECRET`; see [Stripe Dashboard setup](#stripe-dashboard-setup)).
 
 Docker hosts can use the `api` target instead:
 
@@ -234,8 +249,9 @@ the standalone artifact, copy `apps/web/.next/static` and `apps/web/public` into
 `node apps/web/.next/standalone/apps/web/server.js`.
 
 Run the web and API as separate processes behind Nginx, Caddy, or another
-reverse proxy. The proxy should send `/api/auth/*`, `/api/cart`, and
-`/api/cart/*` (16 KB body cap) to port 3000, other `/api/*` requests to port
+reverse proxy. The proxy should send `/api/auth/*`, `/api/cart`, `/api/cart/*`,
+`/api/checkout`, and `/api/checkout/*` (16 KB body cap) to port 3000,
+`/api/webhooks/*` (1 MB, raw body untouched) and other `/api/*` requests to port
 4000, and everything else to port 3000.
 
 ## Environment variables
@@ -345,10 +361,42 @@ Read by the Next.js server on each auth request, never sent to the browser.
 | `WEB_APP_URL`         | Public origin of this web app, used for auth redirects, canonical URLs, and metadata                           |
 | `TRUSTED_PROXY_HOPS`  | Optional integer hop depth in `X-Forwarded-For` (default `1`; set `2` behind Cloudflare + Vercel/origin proxy) |
 
-`NEXT_PUBLIC_API_URL` is only for browser calls to non-auth, non-cart endpoints.
-The auth and shopping cart flows always talk to the web origin (`/api/auth/*`,
-`/api/cart`, and `/api/cart/*`), and the web server forwards them to
-`API_INTERNAL_URL` with the shared secret.
+`NEXT_PUBLIC_API_URL` is only for browser calls to non-auth, non-cart,
+non-checkout endpoints. The auth, shopping cart, and checkout flows always talk
+to the web origin (`/api/auth/*`, `/api/cart*`, and `/api/checkout*`), and the
+web server forwards them to `API_INTERNAL_URL` with the shared secret.
+
+### Stripe checkout and payments (API and web)
+
+| Variable                             | Service     | Required in production | Purpose                                                                                                                                     |
+| ------------------------------------ | ----------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STRIPE_SECRET_KEY`                  | API         | yes                    | Stripe secret key (`sk_test_...` or `sk_live_...`); blank/placeholder disables Pay outside prod                                             |
+| `STRIPE_WEBHOOK_SECRET`              | API         | yes                    | Stripe webhook signing secret (`whsec_...`) used to verify `/api/webhooks/stripe`                                                           |
+| `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Web         | yes                    | Stripe publishable key (`pk_test_...` or `pk_live_...`); read at runtime (never breaks `next build`)                                        |
+| `STRIPE_TRANSPORT`                   | API and web | no (rejected in prod)  | Test-only override (`fake`) for automated Playwright runs; rejected when `NODE_ENV=production` (API) or `WEB_APP_URL` uses `https://` (web) |
+
+#### Stripe Dashboard setup
+
+1. Create a webhook endpoint pointing directly at `https://<api-origin>/api/webhooks/stripe` (or `https://<storefront-origin>/api/webhooks/stripe` behind Caddy/Nginx, which routes `/api/webhooks/*` straight to Express with the raw body untouched).
+2. Subscribe the endpoint to these events:
+   - `payment_intent.succeeded`
+   - `payment_intent.payment_failed`
+   - `payment_intent.canceled`
+   - `charge.refund.updated`
+   - `refund.updated`
+   - `refund.failed`
+3. Copy the signing secret (`whsec_...`) into `STRIPE_WEBHOOK_SECRET`.
+4. Pin your Stripe account API version to match the installed SDK (`2026-11-18.endive`).
+5. For Apple Pay and Google Pay, enable both wallets in **Stripe Dashboard → Settings → Payment methods** and register your storefront domain for Apple Pay domain verification (serve the verification file at `/.well-known/apple-developer-merchantid-domain-association`).
+
+#### Manual local verification with Stripe CLI
+
+```bash
+# Forward signed Stripe test webhooks to the local API
+stripe listen --forward-to http://localhost:4000/api/webhooks/stripe
+```
+
+Copy the printed `whsec_...` signing secret into `apps/api/.env` (`STRIPE_WEBHOOK_SECRET`), set `STRIPE_SECRET_KEY=sk_test_...` in `apps/api/.env` and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_...` in `apps/web/.env.local`, start `npm run dev`, and check out on `/checkout` with Stripe test cards (`4242...` for success, `4000...0002` for decline).
 
 ## Health checks
 
