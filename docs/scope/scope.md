@@ -21,8 +21,8 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 8   | Shopping cart                      | Slice 1    | done    |
 | 9   | Checkout & Stripe payment          | Slice 1    | done    |
 | 10  | Order confirmation & tracking      | Slice 1    | planned |
-| 11  | PayPal integration                 | Slice 2    | planned |
-| 12  | SSLCommerz & COD                   | Slice 2    | planned |
+| 11  | PayPal integration                 | Deferred   | dropped |
+| 12  | COD & manual payment               | Slice 2    | planned |
 | 13  | Shipping engine                    | Slice 2    | planned |
 | 14  | Digital product catalog & delivery | Slice 3    | planned |
 | 15  | Custom commission request flow     | Slice 4    | planned |
@@ -32,18 +32,20 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 19  | Order management (admin)           | Slice 5    | planned |
 | 20  | Payment gateway & store settings   | Slice 5    | planned |
 | 21  | Coupon & discount system           | Slice 5    | planned |
-| 22  | Customer dashboard & order history | Slice 6    | planned |
-| 23  | Address book management            | Slice 6    | planned |
-| 24  | Reviews & ratings                  | Slice 6    | planned |
-| 25  | Blog CMS                           | Slice 7    | planned |
-| 26  | Meta Pixel & analytics tracking    | Slice 7    | planned |
-| 27  | Transactional email system         | Slice 7    | planned |
-| 28  | SEO                                | Slice 8    | planned |
-| 29  | Cookie consent & legal pages       | Slice 8    | planned |
-| 30  | Accessibility                      | Slice 8    | planned |
-| 31  | Error monitoring                   | Slice 8    | planned |
-| 32  | Internationalization               | Slice 8    | planned |
-| 33  | Rate limiting & abuse protection   | Slice 8    | planned |
+| 34  | BanglaQR payment                   | Slice 6    | planned |
+| 35  | Pre order / OOAK product type      | Slice 7    | planned |
+| 22  | Customer dashboard & order history | Slice 8    | planned |
+| 23  | Address book management            | Slice 8    | planned |
+| 24  | Reviews & ratings                  | Slice 8    | planned |
+| 25  | Blog CMS                           | Slice 9    | planned |
+| 26  | Meta Pixel & analytics tracking    | Slice 9    | planned |
+| 27  | Transactional email system         | Slice 9    | planned |
+| 28  | SEO                                | Slice 10   | planned |
+| 29  | Cookie consent & legal pages       | Slice 10   | planned |
+| 30  | Accessibility                      | Slice 10   | planned |
+| 31  | Error monitoring                   | Slice 10   | planned |
+| 32  | Internationalization               | Slice 10   | planned |
+| 33  | Rate limiting & abuse protection   | Slice 10   | planned |
 
 ## Foundations
 
@@ -214,23 +216,15 @@ Confirmation page after successful payment showing order number, items, totals, 
 
 ## Slice 2: Full payments
 
-Thicken the payment segment: add the remaining gateways and the full shipping engine so the store works for both domestic and international customers.
+Thicken the payment segment: add COD and manual payment with the 30% advance rule and the full shipping engine so the store works for both domestic and international customers.
 
-### 11. PayPal integration · needs a decision · GA
+### 12. COD & manual payment · needs a decision · GA
 
-PayPal Smart Buttons / v2 Checkout API for international USD payments. Webhook handler for capture events.
+Cash on Delivery and manual payment for Bangladesh addresses only. Every COD order and every custom order must pay a 30% advance before the order is confirmed, and the advance is recorded for verification.
 
-**Done when:** a customer can pay with PayPal; the webhook updates order and payment status correctly; PayPal is hidden for BD only orders when configured.
+**Done when:** a customer in Bangladesh can choose COD or a manual payment method; every COD order and custom order requires a 30% advance before confirmation; the advance is paid and verified; COD and manual payment are hidden for international orders.
 
-- [ ] Design it (spec): `/architect PayPal integration`
-
-### 12. SSLCommerz & COD · needs a decision · GA
-
-SSLCommerz gateway for domestic BDT payments (cards, bKash, Nagad, Rocket, internet banking). Cash on Delivery for Bangladesh addresses only. IPN verification endpoint.
-
-**Done when:** a customer in Bangladesh can pay via SSLCommerz or select COD; the IPN handler validates and updates order status; SSLCommerz and COD are hidden for international orders.
-
-- [ ] Design it (spec): `/architect SSLCommerz & COD`
+- [ ] Design it (spec): `/architect COD & manual payment`
 
 ### 13. Shipping engine · needs a decision
 
@@ -266,9 +260,9 @@ Interactive product customizer: reference photo multi upload (PNG, JPEG, WEBP up
 
 ### 16. Admin commission review & quoting · needs a decision
 
-Admin view of submitted commissions: reference photos, measurements, specifications. Admin can set a custom price quote (BDT/USD) and trigger an invoice email to the customer. Customer can accept and pay.
+Admin view of submitted commissions: reference photos, measurements, specifications. Admin can set a custom price quote (BDT/USD) and trigger an invoice email to the customer. Customer can accept and pay the 30% advance; the custom order is confirmed only after the 30% advance is paid.
 
-**Done when:** admin can view all commission requests, review details, set a quote; the customer receives an email with the quote; the customer can accept and pay for the quoted commission.
+**Done when:** admin can view all commission requests, review details, set a quote; the customer receives an email with the quote; the customer can accept and pay the 30% advance to confirm the custom order.
 
 - [ ] Design it (spec): `/architect admin commission review & quoting`
 
@@ -294,17 +288,17 @@ Full CRUD for products: multi file image uploader with drag and drop preview (Cl
 
 ### 19. Order management (admin)
 
-Order lifecycle manager: view all orders, update status through the stages, assign courier tracking numbers and carrier names. Filterable by status, date, payment gateway.
+Order lifecycle manager: view all orders, see advance payment status, update status through the stages, assign courier tracking numbers and carrier names. Filterable by status, date, payment gateway.
 
-**Done when:** admin can view and filter orders; update order status; add tracking numbers; the status change is reflected in the customer's order view.
+**Done when:** admin can view and filter orders, see whether the advance payment is paid, update order status, add tracking numbers; the status change is reflected in the customer's order view.
 
 - [ ] Design it (spec): `/architect order management`
 
 ### 20. Payment gateway & store settings
 
-Live toggles for each payment gateway (Stripe, PayPal, SSLCommerz, COD) with enable/disable in real time without code redeployment. Shipping rate configuration. Currency exchange rate setting (confirm whether it is still needed; prices are hand set in BDT and USD).
+Live toggles for each active payment method (Stripe, COD, manual payment, and BanglaQR once built) with enable/disable in real time without code redeployment. Shipping rate configuration. Currency exchange rate setting (confirm whether it is still needed; prices are hand set in BDT and USD).
 
-**Done when:** admin can toggle gateways on/off and the checkout immediately reflects the change; shipping rates are editable; the store_settings table drives all dynamic configuration.
+**Done when:** admin can toggle payment methods on/off and the checkout immediately reflects the change; shipping rates are editable; the store_settings table drives all dynamic configuration.
 
 - [ ] Design it (spec): `/architect payment gateway & store settings`
 
@@ -316,7 +310,31 @@ Coupon CRUD: code, discount type (percentage vs fixed amount), currency (BDT/USD
 
 - [ ] Design it (spec): `/architect coupon & discount system`
 
-## Slice 6: Customer portal
+## Slice 6: BanglaQR payment
+
+Add BanglaQR as a payment method after the admin dashboard ships its payment method settings.
+
+### 34. BanglaQR payment · needs a decision · GA
+
+BanglaQR payment method for Bangladesh orders, planned after the admin dashboard and its payment method settings. Available for regular orders and for the 30% advance on COD and custom orders.
+
+**Done when:** a customer in Bangladesh can pay with BanglaQR; payment confirmation updates the payment and order status; BanglaQR is hidden for international orders.
+
+- [ ] Design it (spec): `/architect BanglaQR payment`
+
+## Slice 7: Pre order & OOAK product type
+
+Add the pre order and one of a kind product flow after the admin dashboard ships its product management.
+
+### 35. Pre order / OOAK product type · needs a decision
+
+Specialized pre order flow with reservation slots and lead time. Pre order items take reservations up to a slot limit and show their lead time; one of a kind items are single unit pieces with clear lead time indicators.
+
+**Done when:** a customer can reserve a pre order item or buy a one of a kind piece and see its lead time; reservation slots are enforced; admin can set reservation slots and lead time.
+
+- [ ] Design it (spec): `/architect pre order / OOAK product type`
+
+## Slice 8: Customer portal
 
 Enrich the customer facing experience: full dashboard, address management, and product reviews.
 
@@ -344,7 +362,7 @@ Star rating (1 to 5) with text review on purchased products. Display average rat
 
 - [ ] Design it (spec): `/architect reviews & ratings`
 
-## Slice 7: Content & marketing
+## Slice 9: Content & marketing
 
 Blog, tracking pixels, analytics, and transactional emails.
 
@@ -372,7 +390,7 @@ Email templates via Resend or SendGrid: welcome/account confirmation, order rece
 
 - [ ] Design it (spec): `/architect transactional email system`
 
-## Slice 8: Cross cutting polish
+## Slice 10: Cross cutting polish
 
 Production hardening: SEO, legal compliance, accessibility, monitoring, and internationalization.
 
@@ -428,7 +446,8 @@ Protect the public catalog, contact, and auth routes from abuse with rate limits
 
 Out of scope for the current build pass, kept so the plan stays honest.
 
-- **Pre order / OOAK product type**: specialized pre order flow with reservation slots and lead time · needs a decision
+- **PayPal integration**: PayPal Smart Buttons / v2 Checkout API for international USD payments with a webhook for capture events · needs a decision · GA
+- **SSLCommerz integration**: SSLCommerz gateway for domestic BDT payments (cards, bKash, Nagad, Rocket, internet banking) with IPN verification · needs a decision · GA
 - **Wishlist**: save products for later · needs a decision
 - **Social sharing**: share products on social media · needs a decision
 - **Product comparison**: compare multiple products side by side · needs a decision
