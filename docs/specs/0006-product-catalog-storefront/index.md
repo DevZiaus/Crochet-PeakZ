@@ -241,7 +241,7 @@ The six logo files in `apps/web/public/` (`logo.png`, `logo-square.png`, `logo.j
 | `WEB_APP_URL`        | Web server only                        | Yes, existing validation                     | `metadataBase`, canonical URLs, and JSON-LD URLs          |
 | `cp_currency`        | Browser cookie, read by the web server | No                                           | Active currency, `BDT` default, `USD` accepted            |
 
-`R2_PUBLIC_BASE_URL` is added to `ApiEnv`, `apps/api/.env.example`, the root environment example, the deployment guide, API environment tests, and the Playwright and CI environment. It must be an absolute `https` URL without credentials, query, or hash. `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME` remain unparsed until an upload feature needs them. The web build optionally reads `R2_PUBLIC_BASE_URL` to allow a custom image domain in `next/image`.
+`R2_PUBLIC_BASE_URL` is added to `ApiEnv`, `apps/api/.env.example`, the root environment example, the deployment guide, API environment tests, and the Playwright and CI environment. It must be an absolute `https` URL without credentials, query, or hash. `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME` remain unparsed until an upload feature needs them. The web build optionally reads `R2_PUBLIC_BASE_URL` to allow a custom image domain in `next/image`.
 
 ### Copy deck
 
@@ -470,7 +470,7 @@ The plan follows the Tracer Bullet approach. Slice 1 proves the whole pipe from 
 - Feature 7 writes `cp_currency`, adds the visible currency control, and updates the header indicator. This feature only reads the cookie.
 - Feature 8 enables the add to cart button, quantity controls, and the cart drawer.
 - Feature 14 adds the digital download flow and may refine the digital stock and lead time wording.
-- Feature 18 adds product and category management, including image uploads and the `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME` configuration.
+- Feature 18 adds product and category management, including image uploads and the `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME` configuration.
 - Feature 24 adds reviews and ratings, then the `StarRating` display can return to cards and detail pages.
 - Feature 28 adds the sitemap, robots rules, and the final SEO pass for filtered views.
 - Consider an on demand revalidation hook for admin edits instead of waiting for the 60 second window.

@@ -331,8 +331,9 @@ Other feature secrets (payment gateways, monitoring) are documented in
 
 The API validates this at startup and rejects missing, placeholder, or malformed
 values; it must be an absolute `https` URL without credentials, a query string,
-or a hash. The public base URL is public information. The R2 S3 API credentials
-(`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) and
+or a hash. The public base URL is public information. The R2 S3 API endpoint
+(`R2_ENDPOINT`, e.g. `https://<account-id>.r2.cloudflarestorage.com`), its
+credentials (`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`), and
 `R2_BUCKET_NAME` are only needed when an upload feature lands. When product
 images use a custom domain, pass the same `R2_PUBLIC_BASE_URL` when building the
 web image so `next/image` allows that host.
