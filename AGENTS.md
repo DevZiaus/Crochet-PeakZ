@@ -108,6 +108,7 @@ _Choices recorded here. `/develop tooling` installs them._
 - **Pre commit**: Husky + lint-staged (lint + format + typecheck on every commit)
 - **Testing**: Vitest (unit/integration), React Testing Library (components), Playwright (E2E, including axe-core accessibility assertions)
 - **Auth test isolation**: never call live Google, Facebook, or Resend from tests. OAuth tests use the local mock provider in `apps/api/src/test-support/mock-oauth-provider.ts`; email tests assert the envelope handed to the Resend transport. Manual steps are in `README.md` and `docs/deployment.md`.
+- **Payments test isolation**: never call live Stripe from tests. Set `STRIPE_TRANSPORT=fake` on both the API and web servers; API tests use `apps/api/src/test-support/fake-stripe-gateway.ts`, and end to end runs drive outcomes through `POST /api/test-support/stripe/events`. Manual steps are in `docs/specs/0009-checkout-stripe-payment/verify.md`.
 - **CI**: GitHub Actions (lint, typecheck, test, and Playwright E2E against PostgreSQL on pull requests and pushes to `staging` and `main`)
 
 ## Git
@@ -143,21 +144,33 @@ Installed for customer auth (spec 0005):
 - [resend-cli](.agents/skills/resend-cli/): terminal commands for the Resend platform
 - [agent-email-inbox](.agents/skills/agent-email-inbox/): safe handling for inbound email that triggers actions
 
+Installed for checkout and Stripe payment (spec 0009):
+
+- [stripe-best-practices](.agents/skills/stripe-best-practices/): `stripe/ai`, Stripe integration decisions, API selection, webhooks, and API key safety
+- [stripe-docs](.agents/skills/stripe-docs/): `stripe/ai`, looks up and searches docs.stripe.com and the API reference
+- [stripe-implementation-planner](.agents/skills/stripe-implementation-planner/): `stripe/ai`, plans Stripe product selection and integration architecture
+
 Workspace skills (also listed in their nested `AGENTS.md`):
 
 - [nextjs-app-router](.agents/skills/nextjs-app-router/): Next.js App Router routing, Server Actions, route handlers, data fetching, and caching conventions for `apps/web` (see [apps/web/AGENTS.md](apps/web/AGENTS.md))
 
 MCP servers: resend (`https://mcp.resend.com/mcp`, OAuth sign in required; used to inspect verification and reset mail in development)
 
+MCP server recommended for checkout (spec 0009): stripe (`https://mcp.stripe.com`, OAuth or agent API key; not connected yet. Read tools inspect payments, refunds, webhooks, and docs)
+
 Declined: Vitest · React Testing Library · Radix UI · Sonner (offered 2026-10-24, no Agent Skill installed)
 
 Declined for customer auth (spec 0005): jose · passport · Playwright (offered 2026-11-08, no Agent Skill installed)
+
+Declined for checkout (spec 0009): `davila7/claude-code-templates@stripe-integration` · `hookdeck/webhook-skills@stripe-webhooks` · `openai/plugins@stripe-best-practices` (mirror of `stripe/ai`)
 
 ## Context files
 
 - [apps/api/AGENTS.md](apps/api/AGENTS.md): Express.js backend, Clean Architecture layers, Prisma, env and error handling conventions
 - [apps/web/AGENTS.md](apps/web/AGENTS.md): Next.js 16 frontend, App Router, Tailwind CSS, design system (`design.md`), storefront and catalog, components and layout
 - [packages/shared/AGENTS.md](packages/shared/AGENTS.md): shared types, Zod schemas, constants consumed by both api and web
+- [e2e/AGENTS.md](e2e/AGENTS.md): Playwright end to end suite, its server startup, database fixtures, and test isolation
+- [apps/api/src/infrastructure/payments/AGENTS.md](apps/api/src/infrastructure/payments/AGENTS.md): Stripe adapter, expiry sweep, disabled and fake gateways, and payment modes
 - [docs/deployment.md](docs/deployment.md): platform-agnostic deployment guide (Docker, Compose, reverse proxy, managed hosts)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._

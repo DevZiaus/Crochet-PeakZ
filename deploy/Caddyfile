@@ -57,6 +57,32 @@
 		reverse_proxy web:3000
 	}
 
+	# Checkout calls go through the Next.js proxy so it can attach the shared
+	# secret, enforce the 16KB body cap, relay cookies, and refresh an expired
+	# access token once.
+	handle /api/checkout {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy web:3000
+	}
+
+	handle /api/checkout/* {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy web:3000
+	}
+
+	# Inbound payment webhooks must reach the API directly with the raw body
+	# untouched for HMAC signature verification (never routed through Next.js).
+	handle /api/webhooks/* {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy api:4000
+	}
+
 	# Contact payloads are small JSON bodies; enforce the 20KB cap at the edge
 	# to match the Next.js contact proxy limit.
 	handle /api/contact {
