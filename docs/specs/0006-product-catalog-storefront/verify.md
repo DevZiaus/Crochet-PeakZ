@@ -21,7 +21,7 @@ _Steps derived from spec 0006 acceptance criteria. `/check verify` runs these; `
 - [x] Home, shop, collection, and product pages set a title and description. Product metadata uses `metaTitle` and `metaDescription` when present. Product and collection pages set a canonical and OpenGraph image, falling back to `/images/og-default.webp`. Product detail includes Product JSON-LD. → AC-15
 - [x] Catalog routes show skeleton loading, an empty state with a clear filters action, a retryable error state, a styled not found page, and the local placeholder when an image is missing or fails. → AC-16
 - [x] Every catalog screen meets WCAG 2.1 AA: keyboard filters, drawer, gallery, and variants; colour never the only signal; visible focus; 44px touch targets; reduced motion respected. → AC-17
-- [x] The catalog API is public and read only. `GET /api/products` returns `{ data, meta }` with page, pageSize, total, and totalPages. Product and category endpoints return DTOs. Cloudinary public IDs are resolved to delivery URLs. No internal fields appear. → AC-18
+- [x] The catalog API is public and read only. `GET /api/products` returns `{ data, meta }` with page, pageSize, total, and totalPages. Product and category endpoints return DTOs. Cloudflare R2 object keys are resolved to public delivery URLs. No internal fields appear. → AC-18
 - [x] Domain rules have unit tests, API and Prisma repository have integration tests, the filter form, variant selector, and gallery have component tests, and one Playwright flow covers desktop and mobile. → AC-19
 
 ## Commands

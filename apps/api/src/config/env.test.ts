@@ -20,12 +20,35 @@ const baseEnv: NodeJS.ProcessEnv = {
   FACEBOOK_APP_SECRET: "facebook-app-secret",
   RESEND_API_KEY: "re_test_key",
   EMAIL_FROM: "Crochet PeakZ <hello@example.com>",
-  CLOUDINARY_CLOUD_NAME: "crochet-peakz",
+  R2_PUBLIC_BASE_URL: "https://pub-test.r2.dev",
 };
 
 describe("loadEnv startup validation", () => {
   it("accepts a complete environment", () => {
     expect(() => loadEnv(baseEnv)).not.toThrow();
+  });
+
+  it("reads and normalizes R2_PUBLIC_BASE_URL", () => {
+    expect(loadEnv(baseEnv).r2PublicBaseUrl).toBe("https://pub-test.r2.dev");
+    expect(
+      loadEnv({
+        ...baseEnv,
+        R2_PUBLIC_BASE_URL: "https://cdn.example.com/media///",
+      }).r2PublicBaseUrl,
+    ).toBe("https://cdn.example.com/media");
+  });
+
+  it.each([
+    "not-a-url",
+    "http://pub-test.r2.dev",
+    "https://user:pass@pub-test.r2.dev",
+    "https://pub-test.r2.dev?token=abc",
+    "https://pub-test.r2.dev#frag",
+    "placeholder",
+  ])("refuses an invalid R2_PUBLIC_BASE_URL %s", (value) => {
+    expect(() => loadEnv({ ...baseEnv, R2_PUBLIC_BASE_URL: value })).toThrow(
+      /R2_PUBLIC_BASE_URL/,
+    );
   });
 
   it.each([
@@ -40,7 +63,7 @@ describe("loadEnv startup validation", () => {
     "FACEBOOK_APP_SECRET",
     "RESEND_API_KEY",
     "EMAIL_FROM",
-    "CLOUDINARY_CLOUD_NAME",
+    "R2_PUBLIC_BASE_URL",
   ])("refuses to start when %s is missing and names it (AC-15)", (name) => {
     const source = Object.fromEntries(
       Object.entries(baseEnv).filter(([key]) => key !== name),

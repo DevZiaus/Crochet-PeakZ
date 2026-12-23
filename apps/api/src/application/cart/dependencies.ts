@@ -7,7 +7,7 @@ import type { ImageUrlResolver } from "../../domain/ports/image-url-resolver.js"
 export interface CartQuoteDependencies {
   /** Catalog repository providing batch product/variant snapshots. */
   catalog: CatalogRepository;
-  /** Cloudinary image URL resolver. */
+  /** R2 image URL resolver. */
   imageUrls: ImageUrlResolver;
   /** Clock for default timestamps and expiry evaluation. */
   clock: Clock;
@@ -17,7 +17,7 @@ export interface CartQuoteDependencies {
 export interface AccountCartDependencies {
   /** Row locked cart persistence repository. */
   carts: CartRepository;
-  /** Cloudinary image URL resolver. */
+  /** R2 image URL resolver. */
   imageUrls: ImageUrlResolver;
   /** Clock for expiry and write timestamps. */
   clock: Clock;

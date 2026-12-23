@@ -43,7 +43,7 @@ export interface CartProductSnapshot {
   isActive: boolean;
   /** Soft delete timestamp, or `null`. */
   deletedAt: Date | null;
-  /** Product images (Cloudinary public IDs). */
+  /** Product images (R2 object keys). */
   images: CatalogImageRecord[];
 }
 
@@ -97,7 +97,7 @@ export interface ResolvedCartLine {
   slug: string | null;
   /** Product title, or `null` when product row is missing. */
   title: string | null;
-  /** Primary image Cloudinary public ID (or URL), or `null`. */
+  /** Primary image R2 object key (or URL), or `null`. */
   primaryImagePublicId: string | null;
   /** Primary image alt text, or `null`. */
   primaryImageAlt: string | null;

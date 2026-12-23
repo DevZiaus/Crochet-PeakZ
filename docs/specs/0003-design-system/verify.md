@@ -35,7 +35,7 @@ _Re-verified 2026-10-24 after the debug round fixed the three review minors. Dro
 ## Value sourcing (one step per row of the spec table)
 
 - [x] Render `PriceDisplay` with `priceBdt={1200} priceUsd={12}` and no `activeCurrency` → shows `৳1,200` (the BDT default), then pass `activeCurrency="USD"` → shows `$12.00`; add `compareAtBdt={1500}` → the old price strikes through in the highlight colour beside the new one → **AC-8**
-- [x] Render `ProductCard` with a Cloudinary style `imageUrl` → the image loads through `next/image` and fills a 4:5 box without layout shift; pass an invalid URL → the card still renders its title, badge, and price → **AC-8**
+- [x] Render `ProductCard` with an R2 style `imageUrl` → the image loads through `next/image` and fills a 4:5 box without layout shift; pass an invalid URL → the card still renders its title, badge, and price → **AC-8**
 - [x] Render `StarRating` at `1`, `2.5`, `3.5`, and `5` → the filled, half, and empty star counts match each value and the accessible name reads the rating out of the max → **AC-8**
 - [x] Toggle the theme, reload, and read `document.documentElement.dataset.theme` → it persists the manual choice; clear `localStorage` and set the OS to dark → it follows the system preference → **AC-5**
 - [x] Render `Header` with no logo asset present → the text wordmark "Crochet PeakZ" renders as the brand, never an empty corner → **AC-8**

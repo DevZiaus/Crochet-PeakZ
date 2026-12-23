@@ -82,8 +82,8 @@ export interface ApiEnv {
   contactEmail: string;
   /** Delivery transport for contact form mail (`"log"` is test-only and rejected in production). */
   contactEmailTransport: ContactEmailTransportMode;
-  /** Cloudinary cloud name used to build public delivery URLs. */
-  cloudinaryCloudName: string;
+  /** Cloudflare R2 public base URL used to build object delivery URLs. */
+  r2PublicBaseUrl: string;
   /** Stripe gateway credentials and test-only transport override. */
   stripe?: StripeConfig | undefined;
 }
@@ -167,7 +167,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): ApiEnv {
       source["CONTACT_EMAIL_TRANSPORT"],
       nodeEnv,
     ),
-    cloudinaryCloudName: parseCredential(source, "CLOUDINARY_CLOUD_NAME"),
+    r2PublicBaseUrl: parseR2PublicBaseUrl(source["R2_PUBLIC_BASE_URL"]),
     stripe: parseStripeConfig(source, nodeEnv),
   };
 }
@@ -316,6 +316,44 @@ function parseCredential(source: NodeJS.ProcessEnv, name: string): string {
     );
   }
   return value;
+}
+
+/**
+ * Reads the required Cloudflare R2 public base URL and normalizes it so object
+ * keys can be appended without duplicate slashes.
+ */
+function parseR2PublicBaseUrl(value: string | undefined): string {
+  const raw = value?.trim();
+  if (!raw || PLACEHOLDER_PATTERN.test(raw) || raw === "...") {
+    throw new Error(
+      "Missing required environment variable: R2_PUBLIC_BASE_URL. " +
+        "Set it to the public base URL of your R2 bucket, for example https://pub-xxxxxxxx.r2.dev.",
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(
+      `Invalid R2_PUBLIC_BASE_URL "${raw}". Expected an absolute https URL.`,
+    );
+  }
+
+  if (parsed.protocol !== "https:") {
+    throw new Error("R2_PUBLIC_BASE_URL must use https.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("R2_PUBLIC_BASE_URL must not include credentials.");
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error(
+      "R2_PUBLIC_BASE_URL must not include a query string or hash.",
+    );
+  }
+
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  return `${parsed.origin}${pathname}`;
 }
 
 function parseWebAppUrl(value: string | undefined): string {

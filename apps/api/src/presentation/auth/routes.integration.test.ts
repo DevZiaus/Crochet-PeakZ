@@ -90,7 +90,7 @@ describeWithDatabase("auth routes over HTTP", () => {
       emailFrom: "Crochet PeakZ <hello@shop.example.com>",
       contactEmail: "hello@crochetpeakz.tech",
       contactEmailTransport: "resend",
-      cloudinaryCloudName: "crochet-peakz",
+      r2PublicBaseUrl: "https://pub-test.r2.dev",
     };
 
     const app = createApp(

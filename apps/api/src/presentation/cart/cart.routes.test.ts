@@ -44,7 +44,7 @@ const testEnv: ApiEnv = {
   emailFrom: "test@example.com",
   contactEmail: "contact@example.com",
   contactEmailTransport: "log",
-  cloudinaryCloudName: "demo",
+  r2PublicBaseUrl: "https://pub-demo.r2.dev",
   googleClient: { id: "google-test-id", secret: "google-test-secret" },
   facebookClient: { id: "facebook-test-id", secret: "facebook-test-secret" },
 };

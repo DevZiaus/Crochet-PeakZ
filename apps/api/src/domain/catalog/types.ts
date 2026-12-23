@@ -41,11 +41,11 @@ export interface CatalogCategoryRecord extends CatalogCategoryRef {
   description: string | null;
 }
 
-/** A product image row. `imageUrl` is a Cloudinary public ID. */
+/** A product image row. `imageUrl` is a R2 object key. */
 export interface CatalogImageRecord {
   /** Image id. */
   id: string;
-  /** Cloudinary public ID or an absolute URL. */
+  /** R2 object key or an absolute URL. */
   imageUrl: string;
   /** Alt text, or null. */
   altText: string | null;

@@ -7,7 +7,7 @@
 - **Backend**: Express.js (TypeScript)
 - **Database**: PostgreSQL, Prisma ORM
 - **Auth**: JWT (HttpOnly cookies), OAuth 2.0 (Google, Facebook)
-- **Storage**: Cloudinary (all uploads, product media, digital assets)
+- **Storage**: Cloudflare R2 (S3 compatible object storage for all uploads, product media, and digital assets)
 - **Email**: Resend or SendGrid
 - **Payments**: Stripe, PayPal, SSLCommerz, Cash on Delivery
 - **Package manager**: npm
@@ -95,7 +95,7 @@ Deployment guide: `docs/deployment.md` (Docker Compose, one-origin proxy, Vercel
 - The app runs on any Node.js or Docker host, including self-hosted. No hosting-specific APIs, filesystem persistence, or platform SDKs in application code.
 - All runtime configuration comes from environment variables, validated at startup. Document new variables in the `.env*.example` files and `docs/deployment.md`.
 - The API binds to `HOST`/`PORT` and exposes `/api/health` (liveness) and `/api/health/ready` (database readiness). The web server exposes `/health`.
-- Containers run as non-root and stay stateless; uploads go to Cloudinary.
+- Containers run as non-root and stay stateless; uploads go to Cloudflare R2.
 - `NEXT_PUBLIC_*` values are inlined at build time; changing one requires rebuilding the web app.
 - Shared workspace code must compile to JavaScript before the API runs in production.
 

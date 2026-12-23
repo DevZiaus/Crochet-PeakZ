@@ -148,7 +148,7 @@ Reasoning and options: see [rationale.md](rationale.md).
 | ------------ | ----------- | ------------------------------- |
 | id           | UUID v7     | PK                              |
 | productId    | UUID        | FK → Product, CASCADE on delete |
-| imageUrl     | String      | required (Cloudinary public ID) |
+| imageUrl     | String      | required (R2 object key)        |
 | altText      | String(255) | nullable                        |
 | isPrimary    | Boolean     | default false                   |
 | displayOrder | Int         | default 0                       |
@@ -172,15 +172,15 @@ Reasoning and options: see [rationale.md](rationale.md).
 
 #### DigitalAsset
 
-| Field         | Type        | Constraints                       |
-| ------------- | ----------- | --------------------------------- |
-| id            | UUID v7     | PK                                |
-| productId     | UUID        | FK → Product, CASCADE on delete   |
-| fileName      | String(255) | required                          |
-| fileKey       | String      | required (Cloudinary private URI) |
-| fileSizeBytes | BigInt      | required                          |
-| fileType      | String(50)  | default "application/pdf"         |
-| createdAt     | DateTime    | default now()                     |
+| Field         | Type        | Constraints                      |
+| ------------- | ----------- | -------------------------------- |
+| id            | UUID v7     | PK                               |
+| productId     | UUID        | FK → Product, CASCADE on delete  |
+| fileName      | String(255) | required                         |
+| fileKey       | String      | required (R2 private object key) |
+| fileSizeBytes | BigInt      | required                         |
+| fileType      | String(50)  | default "application/pdf"        |
+| createdAt     | DateTime    | default now()                    |
 
 #### CustomCommission
 
@@ -204,7 +204,7 @@ Reasoning and options: see [rationale.md](rationale.md).
 | ------------ | ------- | ---------------------------------------- |
 | id           | UUID v7 | PK                                       |
 | commissionId | UUID    | FK → CustomCommission, CASCADE on delete |
-| imageUrl     | String  | required (Cloudinary public ID)          |
+| imageUrl     | String  | required (R2 object key)                 |
 | displayOrder | Int     | default 0                                |
 
 #### Coupon
@@ -297,20 +297,20 @@ Reasoning and options: see [rationale.md](rationale.md).
 
 #### BlogPost
 
-| Field           | Type        | Constraints                     |
-| --------------- | ----------- | ------------------------------- |
-| id              | UUID v7     | PK                              |
-| authorId        | UUID        | FK → User, SET NULL on delete   |
-| title           | String(255) | required                        |
-| slug            | String(280) | required, unique                |
-| content         | String      | required                        |
-| featuredImage   | String      | nullable (Cloudinary public ID) |
-| metaTitle       | String(255) | nullable                        |
-| metaDescription | String      | nullable                        |
-| isPublished     | Boolean     | default false                   |
-| publishedAt     | DateTime    | nullable                        |
-| createdAt       | DateTime    | default now()                   |
-| updatedAt       | DateTime    | auto update                     |
+| Field           | Type        | Constraints                   |
+| --------------- | ----------- | ----------------------------- |
+| id              | UUID v7     | PK                            |
+| authorId        | UUID        | FK → User, SET NULL on delete |
+| title           | String(255) | required                      |
+| slug            | String(280) | required, unique              |
+| content         | String      | required                      |
+| featuredImage   | String      | nullable (R2 object key)      |
+| metaTitle       | String(255) | nullable                      |
+| metaDescription | String      | nullable                      |
+| isPublished     | Boolean     | default false                 |
+| publishedAt     | DateTime    | nullable                      |
+| createdAt       | DateTime    | default now()                 |
+| updatedAt       | DateTime    | auto update                   |
 
 #### StoreSettings (replaces existing minimal model)
 
@@ -428,7 +428,7 @@ The data model itself has no runtime security surface. Row level access control 
 - `User.passwordHash` stores bcrypt hashes, never plaintext passwords.
 - `RefreshToken.tokenHash` stores hashed tokens, never raw JWT refresh tokens.
 - `Order.userId` and `Review.userId` enable ownership based access control in application code.
-- `DigitalAsset.fileKey` stores Cloudinary private URIs; access is controlled via signed URLs generated at runtime (the digital delivery feature will own this).
+- `DigitalAsset.fileKey` stores Cloudflare R2 private object keys; access is controlled via presigned URLs generated at runtime (the digital delivery feature will own this).
 
 **Configuration required**:
 

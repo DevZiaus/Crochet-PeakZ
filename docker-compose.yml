@@ -44,8 +44,8 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
       CONTACT_EMAIL: ${CONTACT_EMAIL:-}
-      # Product catalog images (required; the API fails fast when it is missing).
-      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      # Product images in Cloudflare R2 (required; the API fails fast when missing).
+      R2_PUBLIC_BASE_URL: ${R2_PUBLIC_BASE_URL:-}
       # Payments (Stripe; required in production, the API fails fast when missing).
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
@@ -66,6 +66,8 @@ services:
         # Inlined by Next.js at build time. Use /api when the optional Caddy
         # profile exposes web and API on one origin.
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api}
+        # Allow host for next/image when product images use a custom R2 domain.
+        R2_PUBLIC_BASE_URL: ${R2_PUBLIC_BASE_URL:-}
     restart: unless-stopped
     environment:
       NODE_ENV: production
