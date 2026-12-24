@@ -56,7 +56,7 @@ const sampleCategory: CategorySummaryDto = {
   parentId: null,
   description: "Soft stitched companions.",
   productCount: 3,
-  coverImageUrl: "https://res.cloudinary.com/demo/image/upload/amigurumi",
+  coverImageUrl: "https://pub-demo.r2.dev/amigurumi",
   coverImageAlt: "Amigurumi cover",
 };
 

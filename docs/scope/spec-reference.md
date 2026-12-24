@@ -31,7 +31,7 @@ The system bridges domestic (Bangladesh) and international audiences by implemen
 - **Database:** PostgreSQL (Relational Database)
 - **ORM / Query Builder:** Prisma ORM (strongly typed data models, migrations, and seeds)
 - **Authentication:** JWT (JSON Web Tokens) with HttpOnly secure cookies + OAuth 2.0 (Google, Facebook via Passport.js or NextAuth/Auth.js)
-- **Object Storage:** Cloudinary (Mandatory: containers and managed hosts have ephemeral filesystems; all user uploads, product media, and digital patterns must reside in cloud storage with signed URL access)
+- **Object Storage:** Cloudflare R2 (Mandatory: containers and managed hosts have ephemeral filesystems; all user uploads, product media, and digital patterns must reside in cloud storage; R2 is S3 compatible with a public bucket or custom domain for media and presigned URLs for private files)
 - **Email Service:** Resend or SendGrid API (Order confirmations, pattern delivery, status updates)
 - **Deployment & Hosting:** Platform agnostic (any Node.js or Docker host); Heroku remains a supported managed option
 
@@ -302,7 +302,7 @@ CREATE TABLE digital_assets (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     product_id UUID REFERENCES products(id) ON DELETE CASCADE,
     file_name VARCHAR(255) NOT NULL,
-    file_key TEXT NOT NULL, -- S3 object key or Cloudinary private URI
+    file_key TEXT NOT NULL, -- S3 object key (Cloudflare R2)
     file_size_bytes BIGINT NOT NULL,
     file_type VARCHAR(50) DEFAULT 'application/pdf',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -476,7 +476,7 @@ Follow this sequential execution plan:
    - `/frontend` (Next.js App Router, TypeScript, Tailwind CSS, Lucide React).
    - `/backend` (Express.js, TypeScript, Prisma/Drizzle, ts-node-dev).
 2. Set up PostgreSQL database and apply schema migrations.
-3. Configure cloud object storage (AWS S3 / Supabase Storage / Cloudinary) SDK with upload utilities.
+3. Configure cloud object storage (Cloudflare R2, S3 compatible) SDK with upload utilities.
 
 ### Phase 2: Authentication & Admin Security
 

@@ -51,13 +51,13 @@ The main design problem is therefore not what to store. It is where to put the r
 
 ### Image URL resolution
 
-| Option                                          | Tradeoff                                                                                                      |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Store full Cloudinary URLs in the database      | Simple reads, but couples the database to one cloud and makes a future host change a data migration           |
-| Resolve public IDs in the web app               | Keeps the API simple, but duplicates Cloudinary knowledge in the presentation tier and makes reuse harder     |
-| Resolve public IDs in the API presentation edge | Keeps the database portable, keeps the Cloudinary rule in one place, and lets every client receive ready URLs |
+| Option                                           | Tradeoff                                                                                                         |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| Store full R2 URLs in the database               | Simple reads, but couples the database to one host and makes a future host change a data migration               |
+| Resolve object keys in the web app               | Keeps the API simple, but duplicates R2 public URL knowledge in the presentation tier and makes reuse harder     |
+| Resolve object keys in the API presentation edge | Keeps the database portable, keeps the R2 public URL rule in one place, and lets every client receive ready URLs |
 
-**Chosen:** the API resolves public IDs. The database keeps the existing public ID convention.
+**Chosen:** the API resolves object keys. The database keeps the existing object key convention.
 
 ### Data model changes
 
@@ -121,9 +121,9 @@ The URL as the state container is the most important web decision. It makes ever
 
 The category subtree rule is what makes collections feel complete. A customer who opens Wearables should see the scarves inside it, and the count on the collection card should match what the page will show. Expanding the category in one place, the API, keeps that rule consistent.
 
-The Cloudinary resolver at the API edge keeps the database portable and the web simple. It also gives the placeholder behavior a clear boundary: null means the web placeholder, a string means a ready image URL, and a failed load is a client concern.
+The Cloudflare R2 resolver at the API edge keeps the database portable and the web simple. It also gives the placeholder behavior a clear boundary: null means the web placeholder, a string means a ready image URL, and a failed load is a client concern.
 
-The decision to make `CLOUDINARY_CLOUD_NAME` required is deliberate. The resolver depends on it, and a silent fallback would produce broken image URLs that look like missing data. The seed IDs will show the placeholder until the assets exist, but the configuration failure is honest and early.
+The decision to make `R2_PUBLIC_BASE_URL` required is deliberate. The resolver depends on it, and a silent fallback would produce broken image URLs that look like missing data. The seed object keys will show the placeholder until the assets exist, but the configuration failure is honest and early.
 
 The no new entity decision is the result of checking the existing schema. Visibility, featured state, lead time, dual prices, variants, images, and the category tree are already modeled. Adding tables or computed columns would duplicate data and create write side work that feature 6 does not need. Indexes are the only database change that earns its place.
 

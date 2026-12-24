@@ -152,7 +152,7 @@ model Product {
   @@map("products")
 }
 
-/// A product photo. imageUrl is a Cloudinary public ID.
+/// A product photo. imageUrl is a R2 object key.
 model ProductImage {
   id           String  @id @default(uuid(7))
   productId    String  @map("product_id")
@@ -223,7 +223,7 @@ model CartItem {
   @@map("cart_items")
 }
 
-/// The deliverable file of a digital product. fileKey is a Cloudinary private URI.
+/// The deliverable file of a digital product. fileKey is a R2 private object key.
 model DigitalAsset {
   id            String            @id @default(uuid(7))
   productId     String            @map("product_id")

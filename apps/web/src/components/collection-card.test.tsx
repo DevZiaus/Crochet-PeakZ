@@ -24,7 +24,7 @@ const baseCategory: CategorySummaryDto = {
   parentId: null,
   description: "Soft crocheted friends made for small hands.",
   productCount: 4,
-  coverImageUrl: "https://res.cloudinary.com/demo/image/upload/bear",
+  coverImageUrl: "https://pub-demo.r2.dev/bear",
   coverImageAlt: "A crocheted bear on a chair",
 };
 
@@ -66,10 +66,7 @@ describe("CollectionCard", () => {
 
     expect(
       screen.getByRole("img", { name: "A crocheted bear on a chair" }),
-    ).toHaveAttribute(
-      "src",
-      "https://res.cloudinary.com/demo/image/upload/bear",
-    );
+    ).toHaveAttribute("src", "https://pub-demo.r2.dev/bear");
   });
 
   it("falls back to the collection name when the cover has no alt text", () => {

@@ -32,7 +32,7 @@ const env: ApiEnv = {
   emailFrom: "Crochet PeakZ <hello@example.com>",
   contactEmail: "hello@crochetpeakz.tech",
   contactEmailTransport: "resend",
-  cloudinaryCloudName: "crochet-peakz",
+  r2PublicBaseUrl: "https://pub-test.r2.dev",
 };
 
 describe("createApp", () => {

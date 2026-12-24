@@ -9,7 +9,7 @@ import type { ImageUrlResolver } from "../../domain/ports/image-url-resolver.js"
  * Maps a resolved cart line domain object to its API DTO.
  *
  * Image URL delivery resolution stays in the application layer so the domain
- * layer never knows about Cloudinary delivery URLs.
+ * layer never knows about R2 delivery URLs.
  *
  * @param line Resolved domain line.
  * @param imageUrls Image delivery URL resolver.

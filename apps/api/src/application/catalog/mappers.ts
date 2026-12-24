@@ -39,7 +39,7 @@ export function toCategoryRef(
  * Maps a product row to a summary DTO.
  *
  * @param product Product row with images, variants, and category.
- * @param imageUrls Cloudinary URL resolver.
+ * @param imageUrls R2 URL resolver.
  * @returns Product summary DTO.
  */
 export function toProductSummary(
@@ -96,7 +96,7 @@ export function toProductVariant(
  * Images whose URL cannot be resolved are dropped.
  *
  * @param images Product images.
- * @param imageUrls Cloudinary URL resolver.
+ * @param imageUrls R2 URL resolver.
  * @returns Gallery image DTOs.
  */
 export function toProductImages(
@@ -125,7 +125,7 @@ export function toProductImages(
  * @param product Product row.
  * @param related Related product rows.
  * @param categoryTrail Category rows from root to the direct category.
- * @param imageUrls Cloudinary URL resolver.
+ * @param imageUrls R2 URL resolver.
  * @returns Product detail DTO.
  */
 export function toProductDetail(
@@ -153,7 +153,7 @@ export function toProductDetail(
  *
  * @param category Category row.
  * @param stats Subtree count and cover.
- * @param imageUrls Cloudinary URL resolver.
+ * @param imageUrls R2 URL resolver.
  * @returns Category summary DTO.
  */
 export function toCategorySummary(
@@ -180,7 +180,7 @@ export function toCategorySummary(
  * @param stats Subtree count and cover.
  * @param breadcrumb Category rows from root to the parent.
  * @param children Child category summaries.
- * @param imageUrls Cloudinary URL resolver.
+ * @param imageUrls R2 URL resolver.
  * @returns Category detail DTO.
  */
 export function toCategoryDetail(

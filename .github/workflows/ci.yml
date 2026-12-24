@@ -27,8 +27,8 @@ jobs:
       NEXT_PUBLIC_API_URL: http://localhost:4000/api
       NEXT_TELEMETRY_DISABLED: "1"
       # Required by the catalog API at startup. No image upload happens in CI,
-      # so the value only needs to pass placeholder validation.
-      CLOUDINARY_CLOUD_NAME: crochet-peakz-ci
+      # so the value only needs to pass validation.
+      R2_PUBLIC_BASE_URL: https://pub-ci.r2.dev
 
     services:
       postgres:
@@ -106,6 +106,7 @@ jobs:
           RESEND_API_KEY: re_ci_key
           CONTACT_EMAIL_TRANSPORT: log
           STRIPE_TRANSPORT: fake
+          R2_PUBLIC_BASE_URL: https://pub-ci.r2.dev
           GOOGLE_CLIENT_ID: ci-google-client-id
           GOOGLE_CLIENT_SECRET: ci-google-client-secret
           FACEBOOK_APP_ID: ci-facebook-app-id

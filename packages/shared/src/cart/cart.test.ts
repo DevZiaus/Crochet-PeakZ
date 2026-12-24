@@ -28,7 +28,7 @@ function makeLine(overrides: Partial<CartLineDto> = {}): CartLineDto {
     variantId: VARIANT_ID_V4,
     slug: "sunflower-bear",
     title: "Sunflower Bear",
-    imageUrl: "https://res.cloudinary.com/demo/image/upload/bear",
+    imageUrl: "https://pub-demo.r2.dev/bear",
     imageAlt: "Bear",
     variantLabel: "Honey Gold",
     productType: ProductType.STANDARD,

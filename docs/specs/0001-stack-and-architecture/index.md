@@ -11,7 +11,7 @@ Crochet PeakZ will be built as a decoupled monorepo with a Next.js 16 frontend a
 
 **Chosen option**: Option 1: Decoupled TypeScript monorepo (Next.js + Express.js + PostgreSQL)
 
-The project uses a decoupled architecture with a Next.js 16 (App Router, React 19) frontend and an Express.js backend, connected by a REST API, in a single npm workspaces monorepo. PostgreSQL 18 with Prisma ORM provides the persistence layer. Authentication is self hosted (JWT with HttpOnly cookies, Passport.js for Google and Facebook OAuth 2.0, bcryptjs for password hashing). Cloudinary handles all file storage. Resend provides transactional email. Payments integrate directly with each provider's SDK (Stripe, PayPal, SSLCommerz, plus Cash on Delivery logic). Hosting is not part of the application: spec [0004](../0004-platform-agnostic-deployment/index.md) defines the portable runtime contract, and Vercel or Heroku are deployment examples rather than requirements.
+The project uses a decoupled architecture with a Next.js 16 (App Router, React 19) frontend and an Express.js backend, connected by a REST API, in a single npm workspaces monorepo. PostgreSQL 18 with Prisma ORM provides the persistence layer. Authentication is self hosted (JWT with HttpOnly cookies, Passport.js for Google and Facebook OAuth 2.0, bcryptjs for password hashing). Cloudflare R2 handles all file storage. Resend provides transactional email. Payments integrate directly with each provider's SDK (Stripe, PayPal, SSLCommerz, plus Cash on Delivery logic). Hosting is not part of the application: spec [0004](../0004-platform-agnostic-deployment/index.md) defines the portable runtime contract, and Vercel or Heroku are deployment examples rather than requirements.
 
 ## Proposed stack
 
@@ -23,7 +23,7 @@ The project uses a decoupled architecture with a Next.js 16 (App Router, React 1
 | Backend framework        | Express.js (TypeScript)                                     | Mature, huge middleware ecosystem, straightforward REST APIs; runs on any Node.js or Docker host                                                          |
 | Primary DB               | PostgreSQL 18 (Prisma ORM)                                  | Relational data with ACID guarantees; Prisma gives typed queries, migrations, and seeds; any PostgreSQL 18 host, managed or self-hosted                   |
 | Auth                     | JWT (HttpOnly cookies) + Passport.js (OAuth 2.0) + bcryptjs | Full control, no vendor lock in; supports local email/password plus Google and Facebook sign in                                                           |
-| File storage             | Cloudinary                                                  | Purpose built for images and media; on the fly transformations, signed URLs for private digital assets                                                    |
+| File storage             | Cloudflare R2 (S3 compatible object storage)                | Public bucket or custom domain for product media, presigned URLs for private digital assets, no egress fees                                               |
 | Email                    | Resend                                                      | Developer friendly API, React Email for templating, modern TypeScript SDK                                                                                 |
 | Payments (international) | Stripe SDK + PayPal SDK                                     | Official SDKs, proven for USD international payments; Stripe Elements for card UI, PayPal Smart Buttons                                                   |
 | Payments (domestic)      | SSLCommerz API + Cash on Delivery                           | SSLCommerz covers Bangladesh payment methods (bKash, Nagad, cards); COD for domestic orders                                                               |
@@ -96,7 +96,7 @@ The backend follows Clean Architecture with four layers, dependency flowing inwa
 
 - **Domain** (`src/domain/`): entities (e.g. `Product`, `Order`, `User`), value objects, business rules. Zero external imports. No Prisma, no Express, no framework code.
 - **Application** (`src/application/`): use cases (e.g. `CreateOrderUseCase`, `ProcessPaymentUseCase`). Thin orchestrators that call domain logic and infrastructure interfaces. Define interfaces that infrastructure implements.
-- **Infrastructure** (`src/infrastructure/`): Prisma repositories, Cloudinary service, Stripe/PayPal/SSLCommerz clients, Resend email service, Passport.js auth strategies. Implements interfaces from the application layer.
+- **Infrastructure** (`src/infrastructure/`): Prisma repositories, R2 storage service, Stripe/PayPal/SSLCommerz clients, Resend email service, Passport.js auth strategies. Implements interfaces from the application layer.
 - **Presentation** (`src/presentation/`): Express controllers, routes, middleware (auth guards, error handler, validation). Calls use cases, returns HTTP responses. Uses DTOs, never exposes domain entities.
 
 ### Environment variables (initial set)
@@ -110,9 +110,11 @@ GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
 FACEBOOK_APP_ID=...
 FACEBOOK_APP_SECRET=...
-CLOUDINARY_CLOUD_NAME=...
-CLOUDINARY_API_KEY=...
-CLOUDINARY_API_SECRET=...
+R2_PUBLIC_BASE_URL=...
+R2_ENDPOINT=...
+R2_ACCESS_KEY_ID=...
+R2_SECRET_ACCESS_KEY=...
+R2_BUCKET_NAME=...
 RESEND_API_KEY=...
 STRIPE_SECRET_KEY=...
 STRIPE_WEBHOOK_SECRET=...
@@ -154,7 +156,7 @@ NEXT_PUBLIC_SENTRY_DSN=...
 - Next.js `NEXT_PUBLIC_*` values are baked at build time, so changing the API URL requires rebuilding the web image.
 - npm workspaces is simpler than pnpm or Turborepo but lacks build caching and strict dependency resolution; if builds slow down later, Turborepo can be added.
 - SSLCommerz has no official Node.js SDK; the integration uses their REST API directly, which requires more manual work than Stripe or PayPal.
-- Cloudinary's free tier has upload and transformation limits that a high traffic store may outgrow.
+- Cloudflare R2 needs a public bucket or custom domain for image delivery, and private file delivery relies on presigned S3 URLs that the digital delivery feature must implement.
 
 **Neutral**:
 
@@ -163,10 +165,10 @@ NEXT_PUBLIC_SENTRY_DSN=...
 
 ## Follow-up
 
-- [ ] Agent Skills for this stack (Next.js, Prisma, Stripe, Cloudinary, Tailwind, Shadcn UI) cannot be searched until Node.js and npm are installed. Run a skill search after scaffold.
+- [ ] Agent Skills for this stack (Next.js, Prisma, Stripe, Cloudflare R2, Tailwind, Shadcn UI) cannot be searched until Node.js and npm are installed. Run a skill search after scaffold.
 - [ ] Production host decision: self-hosted Docker Compose, a VPS, or a managed platform. The runtime contract is the same either way.
 - [ ] Verify the `api` and `web` container images on the chosen host, including health checks and the reverse proxy path.
-- [ ] Cloudinary plan: verify the free tier limits against expected product media volume.
+- [ ] Cloudflare R2 plan: create public media and private asset buckets, then verify the custom domain or r2.dev URL against expected media volume.
 - [ ] SSLCommerz integration: no official SDK. Plan for manual REST API integration with IPN verification.
 
 ## Rationale

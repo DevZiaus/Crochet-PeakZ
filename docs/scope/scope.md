@@ -51,7 +51,7 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 
 ### 1. Stack & architecture
 
-Decide the full technology stack (Next.js frontend, Express.js backend, PostgreSQL, Prisma ORM, Cloudinary, deployment targets) and scaffold a runnable project so every later slice builds on real structure. The spec reference (`docs/scope/spec-reference.md`) documents the intended stack; `/architect` validates these choices and records the decision.
+Decide the full technology stack (Next.js frontend, Express.js backend, PostgreSQL, Prisma ORM, Cloudflare R2, deployment targets) and scaffold a runnable project so every later slice builds on real structure. The spec reference (`docs/scope/spec-reference.md`) documents the intended stack; `/architect` validates these choices and records the decision.
 
 **Done when:** the stack is recorded in a spec and the empty scaffold boots locally (frontend dev server + backend dev server + database connection) and passes build.
 
@@ -139,7 +139,7 @@ Home page with featured products, catalog listing with filtering (category, prod
 
 - [x] Design it (spec): [0006](../specs/0006-product-catalog-storefront/index.md)
 - [x] Build it: `/develop product catalog storefront`
-  - Spec 0006 · code in `apps/api/src/{domain,application,presentation}/catalog/`, `apps/api/src/infrastructure/{database,cloudinary}/`, `apps/web/src/app/(storefront)/`, `apps/web/src/components/catalog/`, `apps/web/src/lib/catalog/`, `packages/shared/src/catalog/`
+  - Spec 0006 · code in `apps/api/src/{domain,application,presentation}/catalog/`, `apps/api/src/infrastructure/{database,r2}/`, `apps/web/src/app/(storefront)/`, `apps/web/src/components/catalog/`, `apps/web/src/lib/catalog/`, `packages/shared/src/catalog/`
   - [x] Contracts, API, and first storefront thread (AC-1, AC-2, AC-7, AC-14, AC-16, AC-18)
   - [x] Filtering, sorting, and pagination (AC-3, AC-4, AC-5, AC-6, AC-17)
   - [x] Product detail and variants (AC-7, AC-8, AC-9, AC-10, AC-15, AC-17)
@@ -252,9 +252,9 @@ Add the custom/made to order product flow: customer submits a request with refer
 
 ### 15. Custom commission request flow · needs a decision
 
-Interactive product customizer: reference photo multi upload (PNG, JPEG, WEBP up to 10MB, stored in Cloudinary), detailed specification textarea, optional custom sizing (bust, waist, length in cm/inches). Creates a commission ticket linked to the customer account.
+Interactive product customizer: reference photo multi upload (PNG, JPEG, WEBP up to 10MB, stored in Cloudflare R2), detailed specification textarea, optional custom sizing (bust, waist, length in cm/inches). Creates a commission ticket linked to the customer account.
 
-**Done when:** a customer can submit a custom commission request with photos, specifications, and measurements; the request is stored and visible in their account; uploads go to Cloudinary.
+**Done when:** a customer can submit a custom commission request with photos, specifications, and measurements; the request is stored and visible in their account; uploads go to Cloudflare R2.
 
 - [ ] Design it (spec): `/architect custom commission request flow`
 
@@ -280,9 +280,9 @@ Secure admin interface (`/admin`) with protected layout guards. Dashboard with d
 
 ### 18. Product management (admin) · needs a decision
 
-Full CRUD for products: multi file image uploader with drag and drop preview (Cloudinary), variant builder (color with hex swatch, size, yarn type, stock, SKU), digital file attachment uploader, category and collection management.
+Full CRUD for products: multi file image uploader with drag and drop preview (Cloudflare R2), variant builder (color with hex swatch, size, yarn type, stock, SKU), digital file attachment uploader, category and collection management.
 
-**Done when:** admin can create, read, update, and delete products of all four types; images and files upload to Cloudinary; variants are manageable; categories are assignable.
+**Done when:** admin can create, read, update, and delete products of all four types; images and files upload to Cloudflare R2; variants are manageable; categories are assignable.
 
 - [ ] Design it (spec): `/architect product management`
 

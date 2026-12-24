@@ -24,7 +24,7 @@ environment variables:
   `next start` or the full monorepo.
 - All shared code is compiled to JavaScript before the API starts. Production
   does not rely on transpiling TypeScript from a workspace at runtime.
-- No filesystem persistence is assumed. Uploads go to Cloudinary.
+- No filesystem persistence is assumed. Uploads go to Cloudflare R2.
 - No provider SDK is used for hosting. TLS, proxying, and process supervision
   are deployment concerns.
 - Every secret and URL comes from an environment variable.
@@ -153,9 +153,10 @@ Wildcards are rejected because the API enables credentialed CORS.
 - Output Directory: `apps/web/.next`
 - Node.js: 24.x
 - Environment: `NEXT_PUBLIC_API_URL=https://api.example.com/api`,
-  `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, and the auth proxy variables
+  `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, the auth proxy variables
   (`API_INTERNAL_URL`, `PROXY_SHARED_SECRET`, `WEB_APP_URL`,
-  `TRUSTED_PROXY_HOPS`).
+  `TRUSTED_PROXY_HOPS`), and `R2_PUBLIC_BASE_URL` when product images use a
+  custom R2 domain (rebuild when it changes).
 - Vercel builds from the repository root, so the shared workspace package is available.
 
 ### Heroku (backend)
@@ -169,7 +170,7 @@ The Node.js buildpack path works without Docker:
   catalog variables (`JWT_SECRET`, `JWT_REFRESH_SECRET`, `PROXY_SHARED_SECRET`,
   `WEB_APP_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `FACEBOOK_APP_ID`,
   `FACEBOOK_APP_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM`,
-  `CLOUDINARY_CLOUD_NAME`), and Stripe keys (`STRIPE_SECRET_KEY`,
+  `R2_PUBLIC_BASE_URL`), and Stripe keys (`STRIPE_SECRET_KEY`,
   `STRIPE_WEBHOOK_SECRET`; see [Stripe Dashboard setup](#stripe-dashboard-setup)).
 
 Docker hosts can use the `api` target instead:
@@ -324,13 +325,18 @@ Other feature secrets (payment gateways, monitoring) are documented in
 
 ### Catalog (API, required)
 
-| Variable                | Purpose                                                         |
-| ----------------------- | --------------------------------------------------------------- |
-| `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud name used to build product image delivery URLs |
+| Variable             | Purpose                                                                                             |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `R2_PUBLIC_BASE_URL` | Cloudflare R2 public base URL (custom domain or `https://pub-<id>.r2.dev`) used to build image URLs |
 
-The API validates this at startup and rejects missing or placeholder values. The
-cloud name is public information; `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET`
-are only needed when an upload feature lands.
+The API validates this at startup and rejects missing, placeholder, or malformed
+values; it must be an absolute `https` URL without credentials, a query string,
+or a hash. The public base URL is public information. The R2 S3 API endpoint
+(`R2_ENDPOINT`, e.g. `https://<account-id>.r2.cloudflarestorage.com`), its
+credentials (`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`), and
+`R2_BUCKET_NAME` are only needed when an upload feature lands. When product
+images use a custom domain, pass the same `R2_PUBLIC_BASE_URL` when building the
+web image so `next/image` allows that host.
 
 ### Contact form (API, optional)
 
@@ -343,9 +349,10 @@ are only needed when an upload feature lands.
 
 ### Build time (web)
 
-| Variable              | Purpose                                                          |
-| --------------------- | ---------------------------------------------------------------- |
-| `NEXT_PUBLIC_API_URL` | Browser-facing API base URL, e.g. `/api` or `https://api.../api` |
+| Variable              | Purpose                                                                                            |
+| --------------------- | -------------------------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_API_URL` | Browser-facing API base URL, e.g. `/api` or `https://api.../api`                                   |
+| `R2_PUBLIC_BASE_URL`  | Optional: custom R2 image domain to allow in `next/image` remote patterns; rebuild when it changes |
 
 `NEXT_PUBLIC_*` values are baked into the client bundle. Changing one requires a
 new web build; it is not a runtime setting.

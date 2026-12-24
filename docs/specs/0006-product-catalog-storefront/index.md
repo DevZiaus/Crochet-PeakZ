@@ -38,12 +38,12 @@ The work is one Tracer Bullet thread through the existing stack. A customer can 
 - **AC-15**: Home, shop, collection, and product pages set a title and description. Product metadata uses `metaTitle` and `metaDescription` when present. Product and collection pages set a canonical URL and OpenGraph image. Pages without a product or collection image use the committed default OpenGraph image. Product detail pages include Product JSON-LD built from the database values.
 - **AC-16**: Catalog routes render skeleton loading states, an empty state with a clear filters action, a retryable error state when the API fails, a styled not found page, and the local placeholder committed in Slice 1 when an image is missing or fails to load.
 - **AC-17**: Every catalog screen meets WCAG 2.1 AA. Filters, the mobile filter drawer, the gallery, and variant selectors work by keyboard, colour is never the only signal, focus is visible, touch targets are at least 44px, and reduced motion is respected.
-- **AC-18**: The catalog API is public and read only. `GET /api/products` returns `{ data, meta }` with `page`, `pageSize`, `total`, and `totalPages`. `GET /api/products/:slug`, `GET /api/categories`, and `GET /api/categories/:slug` return catalog DTOs. Cloudinary public IDs are resolved to delivery URLs by the API. Internal fields never appear in a response.
+- **AC-18**: The catalog API is public and read only. `GET /api/products` returns `{ data, meta }` with `page`, `pageSize`, `total`, and `totalPages`. `GET /api/products/:slug`, `GET /api/categories`, and `GET /api/categories/:slug` return catalog DTOs. Stored Cloudflare R2 object keys are resolved to public delivery URLs by the API. Internal fields never appear in a response.
 - **AC-19**: Domain rules have unit tests. The API and Prisma repository have integration tests. The filter form, variant selector, and gallery have component tests. One Playwright flow browses the shop, applies a filter, and opens a product on desktop and mobile.
 
 ## Decision
 
-Build the catalog as a public read path through the existing Clean Architecture stack. The Express API owns catalog queries, visibility rules, stock rules, price composition, category subtree expansion, and Cloudinary URL resolution. The Next.js App Router consumes that API from server components with a small server only client, renders the storefront in a `(storefront)` route group, and keeps filter state in plain URL search parameters. The existing `Product`, `ProductImage`, `ProductVariant`, and `Category` tables are used unchanged; one migration adds the indexes the catalog queries need.
+Build the catalog as a public read path through the existing Clean Architecture stack. The Express API owns catalog queries, visibility rules, stock rules, price composition, category subtree expansion, and Cloudflare R2 public URL resolution. The Next.js App Router consumes that API from server components with a small server only client, renders the storefront in a `(storefront)` route group, and keeps filter state in plain URL search parameters. The existing `Product`, `ProductImage`, `ProductVariant`, and `Category` tables are used unchanged; one migration adds the indexes the catalog queries need.
 
 Implementation skills: `nextjs-app-router` for the route group, server components, metadata, `searchParams`, and loading and error boundaries. No other installed skill materially shapes this feature.
 
@@ -66,7 +66,7 @@ Fields used:
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Category`       | `id`, `parentId`, `name`, `slug`, `description`, timestamps                                                                                                                                           |
 | `Product`        | `id`, `categoryId`, `title`, `slug`, `description`, `productType`, `priceBdt`, `priceUsd`, `isActive`, `isFeatured`, `leadTimeDays`, `metaTitle`, `metaDescription`, `tags`, `deletedAt`, `createdAt` |
-| `ProductImage`   | `productId`, `imageUrl` (Cloudinary public ID), `altText`, `isPrimary`, `displayOrder`                                                                                                                |
+| `ProductImage`   | `productId`, `imageUrl` (R2 object key), `altText`, `isPrimary`, `displayOrder`                                                                                                                       |
 | `ProductVariant` | `id`, `productId`, `sku`, `colorName`, `colorHex`, `sizeLabel`, `yarnType`, `stockQuantity`, `additionalPriceBdt`, `additionalPriceUsd`                                                               |
 
 The only schema change is one migration with these indexes:
@@ -176,47 +176,47 @@ DTOs live in `packages/shared` and are re-exported from the package barrel. They
 
 ### Value sourcing
 
-| Displayed or computed value                          | Source                                                                                    |
-| ---------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Product title, slug, description, product type, tags | `products` table                                                                          |
-| Base price in BDT and USD                            | `products.price_bdt`, `products.price_usd`                                                |
-| Variant name, swatch, size, yarn, SKU                | `product_variants`                                                                        |
-| Variant additional price                             | `product_variants.additional_price_bdt`, `additional_price_usd`                           |
-| Displayed product price                              | Domain calculation: base plus selected variant additional in the active currency          |
-| Stock status                                         | Domain rule over `product_type` and `product_variants.stock_quantity`                     |
-| Variant availability                                 | `ProductVariantDto.inStock`, computed by the API with the same stock rule                 |
-| Variant order                                        | `product_variants.id` ascending                                                           |
-| Lead time                                            | `products.lead_time_days`                                                                 |
-| Primary card image                                   | `product_images` primary rule, resolved by the Cloudinary resolver                        |
-| Gallery images                                       | `product_images` sorted by primary and display order, resolved by the Cloudinary resolver |
-| Category name, slug, description, parent             | `categories` table                                                                        |
-| Category product count                               | Count of visible products in the category subtree                                         |
-| Collection cover                                     | Newest visible product in the subtree and its primary image                               |
-| Featured products                                    | `products.is_featured` plus visibility and `limit=8`                                      |
-| Related products                                     | Same direct category, visible, newest first, limit 4                                      |
-| Result count                                         | API `meta.total`                                                                          |
-| Page numbers                                         | API `meta.page`, `meta.totalPages`, and the current URL                                   |
-| Active currency                                      | `cp_currency` cookie, validated against `Currency`, default `BDT`                         |
-| Filter options                                       | `GET /api/categories` plus the shared `ProductType` values                                |
-| Sort label                                           | URL `sort` parameter, default `newest`                                                    |
-| Canonical URL                                        | Normalized URL state plus `WEB_APP_URL`                                                   |
-| Page title and description                           | Page copy, or `meta_title` and `meta_description` for products                            |
-| OpenGraph image fallback                             | `/images/og-default.webp` when no product or collection image exists                      |
-| Product JSON-LD                                      | Product fields, images, variant prices, and stock rule                                    |
-| Customer facing copy                                 | The copy deck in this spec                                                                |
+| Displayed or computed value                          | Source                                                                            |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Product title, slug, description, product type, tags | `products` table                                                                  |
+| Base price in BDT and USD                            | `products.price_bdt`, `products.price_usd`                                        |
+| Variant name, swatch, size, yarn, SKU                | `product_variants`                                                                |
+| Variant additional price                             | `product_variants.additional_price_bdt`, `additional_price_usd`                   |
+| Displayed product price                              | Domain calculation: base plus selected variant additional in the active currency  |
+| Stock status                                         | Domain rule over `product_type` and `product_variants.stock_quantity`             |
+| Variant availability                                 | `ProductVariantDto.inStock`, computed by the API with the same stock rule         |
+| Variant order                                        | `product_variants.id` ascending                                                   |
+| Lead time                                            | `products.lead_time_days`                                                         |
+| Primary card image                                   | `product_images` primary rule, resolved by the R2 resolver                        |
+| Gallery images                                       | `product_images` sorted by primary and display order, resolved by the R2 resolver |
+| Category name, slug, description, parent             | `categories` table                                                                |
+| Category product count                               | Count of visible products in the category subtree                                 |
+| Collection cover                                     | Newest visible product in the subtree and its primary image                       |
+| Featured products                                    | `products.is_featured` plus visibility and `limit=8`                              |
+| Related products                                     | Same direct category, visible, newest first, limit 4                              |
+| Result count                                         | API `meta.total`                                                                  |
+| Page numbers                                         | API `meta.page`, `meta.totalPages`, and the current URL                           |
+| Active currency                                      | `cp_currency` cookie, validated against `Currency`, default `BDT`                 |
+| Filter options                                       | `GET /api/categories` plus the shared `ProductType` values                        |
+| Sort label                                           | URL `sort` parameter, default `newest`                                            |
+| Canonical URL                                        | Normalized URL state plus `WEB_APP_URL`                                           |
+| Page title and description                           | Page copy, or `meta_title` and `meta_description` for products                    |
+| OpenGraph image fallback                             | `/images/og-default.webp` when no product or collection image exists              |
+| Product JSON-LD                                      | Product fields, images, variant prices, and stock rule                            |
+| Customer facing copy                                 | The copy deck in this spec                                                        |
 
-### Cloudinary image resolution
+### Cloudflare R2 image resolution
 
-The API stores Cloudinary public IDs, as the data model already does. The API resolves each ID at the presentation edge with `ImageUrlResolver`:
+The API stores Cloudflare R2 object keys, as the data model already does. The API resolves each key at the presentation edge with `ImageUrlResolver`:
 
-- An empty or null ID returns null.
-- An absolute `https://` URL on `res.cloudinary.com` is returned unchanged.
+- An empty, blank, or null key returns null.
+- An absolute `https://` URL on the configured R2 public origin (and below the configured base path) is returned unchanged.
 - Any other absolute URL returns null, including `http://` URLs and URLs on other hosts. This is deliberate hardening: a tampered or mis-seeded value cannot point customers at an arbitrary host. The web falls back to the placeholder.
 - A value that looks absolute but does not parse as a URL returns null.
-- Any other value becomes `https://res.cloudinary.com/<CLOUDINARY_CLOUD_NAME>/image/upload/f_auto,q_auto/<publicId>`. Slashes inside the public ID are preserved.
+- Any other value becomes `<R2_PUBLIC_BASE_URL>/<objectKey>`. Leading slashes are stripped, slashes inside the object key are preserved, and each path segment is percent encoded.
 - The resolver never rewrites the database value.
 
-The web uses the placeholder committed in Slice 1 at `/images/product-placeholder.webp` when the resolver returns null or when a remote image fires an error. The default OpenGraph image at `/images/og-default.webp` is also committed in Slice 1. Seed image IDs must be uploaded to the configured Cloudinary account for real images to appear. Until then, the placeholder is the expected local state.
+The web uses the placeholder committed in Slice 1 at `/images/product-placeholder.webp` when the resolver returns null or when a remote image fires an error. The default OpenGraph image at `/images/og-default.webp` is also committed in Slice 1. Seed object keys must be uploaded to the configured R2 bucket under those keys for real images to appear. Until then, the placeholder is the expected local state.
 
 The six logo files in `apps/web/public/` (`logo.png`, `logo-square.png`, `logo.jpg`, `logo-square.jpg`, `logo.webp`, `logo-square.webp`) are intentionally retained for future brand use outside the current storefront. They are not referenced by this feature, and that is expected. Do not remove them as unused assets.
 
@@ -226,7 +226,7 @@ The six logo files in `apps/web/public/` (`logo.png`, `logo-square.png`, `logo.j
 - Every query passes through Zod validation before it reaches Prisma. Unknown or malformed values return 400. Prisma parameterizes the database queries.
 - Every repository read applies the visibility rule. A hidden product or category never appears in a list and never returns a detail response.
 - DTO mappers whitelist fields. `isActive`, `deletedAt`, internal ids not needed by the UI, and any future internal columns stay inside the API.
-- The Cloudinary cloud name is public information. API keys and secrets are not read or returned by this feature.
+- The R2 public base URL is public information. API credentials and secrets are not read or returned by this feature.
 - The API sets no catalog cache headers. The web caches its own server side fetch for 60 seconds.
 - No application level rate limiting is added. The reverse proxy or WAF owns request limits. This is recorded in Follow-up.
 - JSON-LD is serialized on the server with `<` escaped, so product text cannot break out of the script element.
@@ -234,14 +234,14 @@ The six logo files in `apps/web/public/` (`logo.png`, `logo-square.png`, `logo.j
 
 ### Configuration
 
-| Variable or cookie      | Where                                  | Required                                     | Purpose                                                   |
-| ----------------------- | -------------------------------------- | -------------------------------------------- | --------------------------------------------------------- |
-| `CLOUDINARY_CLOUD_NAME` | API                                    | Yes, no default, placeholder values rejected | Builds Cloudinary delivery URLs                           |
-| `API_INTERNAL_URL`      | Web server only                        | Yes, existing validation                     | Base URL for server side catalog fetches, includes `/api` |
-| `WEB_APP_URL`           | Web server only                        | Yes, existing validation                     | `metadataBase`, canonical URLs, and JSON-LD URLs          |
-| `cp_currency`           | Browser cookie, read by the web server | No                                           | Active currency, `BDT` default, `USD` accepted            |
+| Variable or cookie   | Where                                  | Required                                     | Purpose                                                   |
+| -------------------- | -------------------------------------- | -------------------------------------------- | --------------------------------------------------------- |
+| `R2_PUBLIC_BASE_URL` | API                                    | Yes, no default, placeholder values rejected | Builds R2 public delivery URLs                            |
+| `API_INTERNAL_URL`   | Web server only                        | Yes, existing validation                     | Base URL for server side catalog fetches, includes `/api` |
+| `WEB_APP_URL`        | Web server only                        | Yes, existing validation                     | `metadataBase`, canonical URLs, and JSON-LD URLs          |
+| `cp_currency`        | Browser cookie, read by the web server | No                                           | Active currency, `BDT` default, `USD` accepted            |
 
-`CLOUDINARY_CLOUD_NAME` is added to `ApiEnv`, `apps/api/.env.example`, the root environment example, the deployment guide, API environment tests, and the Playwright and CI environment. `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` remain unparsed until an upload feature needs them.
+`R2_PUBLIC_BASE_URL` is added to `ApiEnv`, `apps/api/.env.example`, the root environment example, the deployment guide, API environment tests, and the Playwright and CI environment. It must be an absolute `https` URL without credentials, query, or hash. `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME` remain unparsed until an upload feature needs them. The web build optionally reads `R2_PUBLIC_BASE_URL` to allow a custom image domain in `next/image`.
 
 ### Copy deck
 
@@ -337,7 +337,7 @@ The copy below is the starting text. The engineer may edit it during review. It 
 6. The URL is the only source of truth for filters, sort, and page. The cookie is the only source of truth for currency.
 7. The API is strict and the web is forgiving. Invalid URL values are dropped by the web and never reach the API.
 8. No internal field or database entity crosses the API boundary.
-9. Cloudinary public IDs are resolved in one place, at the API presentation edge.
+9. Cloudflare R2 object keys are resolved in one place, at the API presentation edge.
 10. A product detail CTA never claims the cart works before feature 8.
 
 ### Critical test scenarios
@@ -378,11 +378,11 @@ The plan follows the Tracer Bullet approach. Slice 1 proves the whole pipe from 
 
 - Add the catalog index migration and the Prisma schema `@@index` entries. (AC-18)
 - Add `ProductSummaryDto`, `ProductDetailDto`, `ProductImageDto`, `ProductVariantDto` with `inStock`, `CategoryRefDto`, `CategorySummaryDto`, `CategoryDetailDto`, `PaginationMetaDto`, the sort type, the list query schema, and the shared variant price helper to `packages/shared`, and re-export them from the barrel. (AC-18)
-- Add `CLOUDINARY_CLOUD_NAME` to `ApiEnv`, the environment loader, environment tests, both `.env.example` files, the deployment guide, and the test environment. (AC-18)
+- Add `R2_PUBLIC_BASE_URL` to `ApiEnv`, the environment loader, environment tests, both `.env.example` files, the deployment guide, and the test environment. (AC-18)
 - Add the catalog domain rules for visibility, availability, variant order, variant selection, base price, detail price, and image ordering, with unit tests. (AC-2, AC-7, AC-8, AC-18)
 - Add the `CatalogRepository` and `ImageUrlResolver` ports. (AC-18)
 - Add the Prisma catalog repository for list, product detail, related products, category list, and category detail, with integration tests. (AC-2, AC-7, AC-10, AC-11, AC-12, AC-18)
-- Add the Cloudinary resolver and its tests, including absolute URLs, slash preservation, empty values, and the `f_auto,q_auto` path. (AC-18)
+- Add the R2 resolver and its tests, including same-origin absolute URLs, foreign hosts, base path prefixes, slash preservation, leading slashes, empty values, and path-segment encoding. (AC-18)
 - Add the list, detail, categories, and category detail use cases with unit tests against in memory fakes. Resolve category descendants with a visited set in the application layer and pass the resolved ids to the repository. (AC-2, AC-7, AC-10, AC-11, AC-12, AC-18)
 - Add the catalog router with strict query validation, DTO mapping, and the existing `AppError` and error handler. Mount it from `createApp` with an optional catalog router argument. (AC-2, AC-6, AC-7, AC-18)
 - Add API integration tests for the list envelope, visibility, detail, 404, and categories. (AC-2, AC-7, AC-18)
@@ -434,7 +434,7 @@ The plan follows the Tracer Bullet approach. Slice 1 proves the whole pipe from 
 - Add Prisma repository integration tests against the seeded database, including soft deleted products, inactive products, categories with no products, and images with no primary row. (AC-2, AC-11, AC-12, AC-18, AC-19)
 - Add web component tests for the filter form, sort select, pagination links, variant selector, gallery, price display, and image fallback. (AC-3, AC-4, AC-5, AC-8, AC-16, AC-17, AC-19)
 - Add the Playwright catalog flow for home, shop, filter, and product detail on desktop and mobile. (AC-1, AC-2, AC-3, AC-7, AC-8, AC-19)
-- Update CI with `CLOUDINARY_CLOUD_NAME` and any seed or database setup the catalog tests need. (AC-18, AC-19)
+- Update CI with `R2_PUBLIC_BASE_URL` and any seed or database setup the catalog tests need. (AC-18, AC-19)
 - Run `npm run typecheck`, `npm run lint`, `npm run test`, and `npx playwright test`. (AC-19)
 
 ## Consequences
@@ -456,7 +456,7 @@ The plan follows the Tracer Bullet approach. Slice 1 proves the whole pipe from 
 - Reviews and ratings are not available, so cards and detail pages do not show stars.
 - Search is not in scope. Customers can filter by category, type, and price only.
 - There is no application level rate limiting. A public API depends on the reverse proxy or WAF for abuse protection.
-- Cloudinary images depend on a real cloud name and uploaded assets. The seed public IDs will show the placeholder until the images are uploaded.
+- R2 images depend on a real public base URL and uploaded assets. The seed object keys will show the placeholder until the images are uploaded.
 - The currency switcher is feature 7. Until then, the `cp_currency` cookie can only be set by hand or by a test.
 - Product management is feature 18. The catalog is seed only until an admin can create and edit products.
 - Category pages show direct children and the subtree listing. Very deep category trees still work through direct URLs, but the collections index only surfaces top level categories.
@@ -466,11 +466,11 @@ The plan follows the Tracer Bullet approach. Slice 1 proves the whole pipe from 
 ## Follow-up
 
 - Add rate limiting at the reverse proxy or WAF for the public catalog routes, and revisit an application level limiter if abuse appears.
-- Upload the seed product images to Cloudinary and replace the placeholder public IDs, or accept the local placeholder until the brand photography is ready.
+- Upload the seed product images to Cloudflare R2 under the seed object keys, or accept the local placeholder until the brand photography is ready.
 - Feature 7 writes `cp_currency`, adds the visible currency control, and updates the header indicator. This feature only reads the cookie.
 - Feature 8 enables the add to cart button, quantity controls, and the cart drawer.
 - Feature 14 adds the digital download flow and may refine the digital stock and lead time wording.
-- Feature 18 adds product and category management, including image uploads and the `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` configuration.
+- Feature 18 adds product and category management, including image uploads and the `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME` configuration.
 - Feature 24 adds reviews and ratings, then the `StarRating` display can return to cards and detail pages.
 - Feature 28 adds the sitemap, robots rules, and the final SEO pass for filtered views.
 - Consider an on demand revalidation hook for admin edits instead of waiting for the 60 second window.
