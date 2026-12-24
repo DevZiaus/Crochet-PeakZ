@@ -12,13 +12,13 @@
  * `playwright.config.ts`) so contact submissions execute the full pipeline
  * without calling live Resend.
  */
-import AxeBuilder from "@axe-core/playwright";
 import {
   expect,
   test as base,
   type Locator,
   type Page,
 } from "@playwright/test";
+import { assertNoAxeViolations } from "./support/axe";
 
 /**
  * Minimum wait before submitting so the server's fill time check passes.
@@ -53,13 +53,6 @@ function form(page: Page): Locator {
 
 function field(page: Page, name: string): Locator {
   return form(page).getByRole("textbox", { name, exact: true });
-}
-
-async function assertNoAxeViolations(page: Page, label: string): Promise<void> {
-  const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-    .analyze();
-  expect(results.violations, `Axe violations (${label})`).toEqual([]);
 }
 
 test("reaches /contact from footer and data deletion page, preselects topic, submits through the proxy, and passes WCAG 2.1 AA", async ({

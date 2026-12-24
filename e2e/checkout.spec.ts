@@ -12,8 +12,8 @@
  * - Audits WCAG 2.1 AA with axe-core on `/checkout` and `/checkout/complete`
  *   in both light and dark themes.
  */
-import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type Page } from "@playwright/test";
+import { assertNoAxeViolations } from "./support/axe";
 import { AuthDatabase } from "./support/auth-database";
 
 const BEAR_SLUG = "/shop/sunflower-amigurumi-bear";
@@ -58,13 +58,6 @@ async function switchCurrency(
   const triggerName = target === "USD" ? "Currency: ৳ BDT" : "Currency: $ USD";
   await page.getByRole("button", { name: triggerName }).click();
   await page.getByRole("menuitemradio", { name: optionName }).click();
-}
-
-async function runAxeAudit(page: Page): Promise<void> {
-  const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-    .analyze();
-  expect(results.violations).toEqual([]);
 }
 
 function randomClientIp(): string {
@@ -130,7 +123,7 @@ test.describe("checkout and Stripe payment end to end", () => {
     await expect(page.getByText("Domestic BD")).toBeVisible();
 
     // 3. Light theme axe audit on /checkout (AC-18).
-    await runAxeAudit(page);
+    await assertNoAxeViolations(page);
 
     // 4. Empty required fields -> pressing Pay focuses validation error summary (AC-4, AC-18).
     await page.getByRole("button", { name: /Pay ৳1,970/ }).click();
@@ -225,7 +218,7 @@ test.describe("checkout and Stripe payment end to end", () => {
     // 8. Switch to dark theme and audit /checkout in dark mode (AC-18).
     await switchToDarkTheme(page, isMobile);
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await runAxeAudit(page);
+    await assertNoAxeViolations(page);
 
     // 9. Retry with Approve payment -> navigates to /checkout/complete?order=CP-... (AC-7, AC-11, AC-15).
     await page.getByLabel("Approve payment").check();
@@ -265,7 +258,7 @@ test.describe("checkout and Stripe payment end to end", () => {
     ).toBeVisible();
 
     // 10. Audit /checkout/complete in dark theme, then light theme (AC-18).
-    await runAxeAudit(page);
+    await assertNoAxeViolations(page);
     if (isMobile) {
       await page.getByRole("button", { name: "Open menu" }).click();
       const navDrawer = page.getByRole("dialog", { name: "Mobile navigation" });
@@ -279,6 +272,6 @@ test.describe("checkout and Stripe payment end to end", () => {
       await page.getByRole("button", { name: "Switch to light mode" }).click();
     }
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await runAxeAudit(page);
+    await assertNoAxeViolations(page);
   });
 });
