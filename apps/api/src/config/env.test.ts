@@ -36,19 +36,41 @@ describe("loadEnv startup validation", () => {
         R2_PUBLIC_BASE_URL: "https://cdn.example.com/media///",
       }).r2PublicBaseUrl,
     ).toBe("https://cdn.example.com/media");
+    expect(
+      loadEnv({
+        ...baseEnv,
+        R2_PUBLIC_BASE_URL: "https://cdn.example.com/",
+      }).r2PublicBaseUrl,
+    ).toBe("https://cdn.example.com");
+    expect(
+      loadEnv({
+        ...baseEnv,
+        R2_PUBLIC_BASE_URL: "  https://cdn.example.com/media  ",
+      }).r2PublicBaseUrl,
+    ).toBe("https://cdn.example.com/media");
   });
 
   it.each([
     "not-a-url",
     "http://pub-test.r2.dev",
+    "ftp://pub-test.r2.dev",
     "https://user:pass@pub-test.r2.dev",
     "https://pub-test.r2.dev?token=abc",
     "https://pub-test.r2.dev#frag",
     "placeholder",
+    "...",
   ])("refuses an invalid R2_PUBLIC_BASE_URL %s", (value) => {
     expect(() => loadEnv({ ...baseEnv, R2_PUBLIC_BASE_URL: value })).toThrow(
       /R2_PUBLIC_BASE_URL/,
     );
+  });
+
+  it("refuses a blank R2_PUBLIC_BASE_URL", () => {
+    for (const value of ["", "   "]) {
+      expect(() => loadEnv({ ...baseEnv, R2_PUBLIC_BASE_URL: value })).toThrow(
+        /Missing required environment variable: R2_PUBLIC_BASE_URL/,
+      );
+    }
   });
 
   it.each([
