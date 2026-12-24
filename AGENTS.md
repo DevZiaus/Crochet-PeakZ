@@ -150,6 +150,34 @@ Installed for checkout and Stripe payment (spec 0009):
 - [stripe-docs](.agents/skills/stripe-docs/): `stripe/ai`, looks up and searches docs.stripe.com and the API reference
 - [stripe-implementation-planner](.agents/skills/stripe-implementation-planner/): `stripe/ai`, plans Stripe product selection and integration architecture
 
+Installed for Cloudflare R2 storage (spec 0006):
+
+- [agents-sdk](.agents/skills/agents-sdk/): `cloudflare/skills`, Agents SDK application building, debugging, and review
+- [artifacts](.agents/skills/artifacts/): `cloudflare/skills`, Cloudflare Artifacts versioned storage and `env.ARTIFACTS` workflows
+- [basin](.agents/skills/basin/): `cloudflare/skills`, Basin Pipelines, Catalog, SQL, and R2 Iceberg tables
+- [cf-cli](.agents/skills/cf-cli/): `cloudflare/skills`, official cf CLI commands, profiles, and DNS, zones, D1, KV, and R2 resources
+- [cloudflare](.agents/skills/cloudflare/): `cloudflare/skills`, Cloudflare product selection and choosing the right product or skill
+- [cloudflare-app-bootstrap](.agents/skills/cloudflare-app-bootstrap/): `cloudflare/skills`, getting a Workers app to a working local request (bindings, secrets, data)
+- [cloudflare-email-service](.agents/skills/cloudflare-email-service/): `cloudflare/skills`, Cloudflare Email Sending and Email Routing integrations
+- [cloudflare-one](.agents/skills/cloudflare-one/): `cloudflare/skills`, Zero Trust and SASE deployment, configuration, and troubleshooting
+- [cloudflare-one-migrations](.agents/skills/cloudflare-one-migrations/): `cloudflare/skills`, migration planning from VPN, SWG, and SASE platforms to Cloudflare One
+- [durable-objects](.agents/skills/durable-objects/): `cloudflare/skills`, Durable Objects code for persistent state and coordination
+- [flagship](.agents/skills/flagship/): `cloudflare/skills`, Flagship feature flags, targeting, rollouts, and kill switches
+- [frameworks-on-cloudflare](.agents/skills/frameworks-on-cloudflare/): `cloudflare/skills`, building and migrating web frameworks on Workers
+- [gateway-workers](.agents/skills/gateway-workers/): `cloudflare/skills`, Gateway Workers invoked by Gateway HTTP policies
+- [k2](.agents/skills/k2/): `cloudflare/skills`, K2 and K2 Streams durable logs
+- [nextjs-on-cloudflare](.agents/skills/nextjs-on-cloudflare/): `cloudflare/skills`, Next.js apps on Workers with vinext
+- [programmable-flow-protection](.agents/skills/programmable-flow-protection/): `cloudflare/skills`, Programmable Flow Protection eBPF programs
+- [sandbox-migrate-to-next](.agents/skills/sandbox-migrate-to-next/): `cloudflare/skills`, moving Cloudflare Sandbox apps from stable to `@next`
+- [sandbox-next](.agents/skills/sandbox-next/): `cloudflare/skills`, Cloudflare Sandbox apps on `@cloudflare/sandbox@next`
+- [sandbox-stable](.agents/skills/sandbox-stable/): `cloudflare/skills`, Cloudflare Sandbox apps on the stable `@cloudflare/sandbox` package
+- [turnstile-spin](.agents/skills/turnstile-spin/): `cloudflare/skills`, Turnstile bot verification setup, repair, and migration
+- [web-perf](.agents/skills/web-perf/): `cloudflare/skills`, website performance audits, Core Web Vitals, and Lighthouse
+- [workers-best-practices](.agents/skills/workers-best-practices/): `cloudflare/skills`, Workers production best practices
+- [workers-development](.agents/skills/workers-development/): `cloudflare/skills`, local Workers development, debugging, and observability
+- [workers-profiling](.agents/skills/workers-profiling/): `cloudflare/skills`, CPU and memory profiling for Workers and Durable Objects
+- [wrangler](.agents/skills/wrangler/): `cloudflare/skills`, Wrangler CLI commands, local development, deploys, and resources
+
 Workspace skills (also listed in their nested `AGENTS.md`):
 
 - [nextjs-app-router](.agents/skills/nextjs-app-router/): Next.js App Router routing, Server Actions, route handlers, data fetching, and caching conventions for `apps/web` (see [apps/web/AGENTS.md](apps/web/AGENTS.md))
@@ -158,11 +186,15 @@ MCP servers: resend (`https://mcp.resend.com/mcp`, OAuth sign in required; used 
 
 MCP server recommended for checkout (spec 0009): stripe (`https://mcp.stripe.com`, OAuth or agent API key; not connected yet. Read tools inspect payments, refunds, webhooks, and docs)
 
+MCP servers recommended for Cloudflare R2 storage (spec 0006): cloudflare bindings (`https://bindings.mcp.cloudflare.com/mcp`, Workers bindings, the closest official endpoint to R2) and cloudflare docs (`https://docs.mcp.cloudflare.com/mcp`, Cloudflare product documentation); OAuth or API key, connect in your MCP settings, not connected yet. No R2 specific or S3 compatible MCP server exists in the official registry
+
 Declined: Vitest · React Testing Library · Radix UI · Sonner (offered 2026-10-24, no Agent Skill installed)
 
 Declined for customer auth (spec 0005): jose · passport · Playwright (offered 2026-11-08, no Agent Skill installed)
 
 Declined for checkout (spec 0009): `davila7/claude-code-templates@stripe-integration` · `hookdeck/webhook-skills@stripe-webhooks` · `openai/plugins@stripe-best-practices` (mirror of `stripe/ai`)
+
+Declined for Cloudflare R2 storage (spec 0006): `bagelhole/devops-security-agent-skills@cloudflare-r2` · `jezweb/claude-skills@cloudflare-r2` (unverified) · `remotion-dev/remotion@upload-r2` (low relevance) (offered 2026-12-24, not selected)
 
 ## Context files
 
@@ -171,6 +203,7 @@ Declined for checkout (spec 0009): `davila7/claude-code-templates@stripe-integra
 - [packages/shared/AGENTS.md](packages/shared/AGENTS.md): shared types, Zod schemas, constants consumed by both api and web
 - [e2e/AGENTS.md](e2e/AGENTS.md): Playwright end to end suite, its server startup, database fixtures, and test isolation
 - [apps/api/src/infrastructure/payments/AGENTS.md](apps/api/src/infrastructure/payments/AGENTS.md): Stripe adapter, expiry sweep, disabled and fake gateways, and payment modes
+- [apps/api/src/infrastructure/r2/AGENTS.md](apps/api/src/infrastructure/r2/AGENTS.md): Cloudflare R2 image URL resolver, object key, and public base URL rules
 - [docs/deployment.md](docs/deployment.md): platform-agnostic deployment guide (Docker, Compose, reverse proxy, managed hosts)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._

@@ -68,9 +68,9 @@ npm run test --workspace=@crochet-peakz/web
 | `design.md`                                 | Design system reference: tokens, type scale, component APIs, a11y rules                                                                      |
 | `src/components/ui/`                        | Shadcn UI primitives (Button, Input, Dialog, and the rest)                                                                                   |
 | `src/components/`                           | Composed components built on the primitives                                                                                                  |
-| `next.config.ts`                            | Standalone output, monorepo tracing root, image allowlist                                                                                    |
+| `next.config.ts`                            | Standalone output, monorepo tracing root, image allowlist (`*.r2.dev` plus optional custom R2 host)                                          |
 | `eslint.config.mjs`                         | ESLint config (Next.js preset)                                                                                                               |
-| `.env.local` / `.env.local.example`         | Build-time `NEXT_PUBLIC_*` variables                                                                                                         |
+| `.env.local` / `.env.local.example`         | Build-time `NEXT_PUBLIC_*` variables and `R2_PUBLIC_BASE_URL`                                                                                |
 
 ## Conventions
 
@@ -89,7 +89,7 @@ npm run test --workspace=@crochet-peakz/web
 - **Currency**: the `(storefront)` layout reads `cp_currency` once through `src/lib/currency/server.ts` (`getActiveCurrency()`, BDT default, USD when set) and passes it to `CurrencyProvider`; `setCurrency` in `src/lib/currency/actions.ts` is the only writer, and client components read `useCurrency()`.
 - **Auth screens**: the six screens live under `(auth)`, follow `design.md`, and set `robots: { index: false }`; the proxy adds an `X-Robots-Tag` header.
 - **Route protection**: `src/proxy.ts` sends signed out visitors to `/login?next=<path>`, and the admin layout checks the role on the server before rendering.
-- **Environment**: `NEXT_PUBLIC_*` values are inlined at build time. Changing `NEXT_PUBLIC_API_URL` requires a rebuild, not only a restart. Server side `API_INTERNAL_URL` and `WEB_APP_URL` are read by `src/lib/catalog/env.ts`; production boot fails if either is missing. `src/instrumentation.ts` also validates auth env, `TRUSTED_PROXY_HOPS`, and the Stripe publishable key at Node server startup.
+- **Environment**: `NEXT_PUBLIC_*` values are inlined at build time. Changing `NEXT_PUBLIC_API_URL` requires a rebuild, not only a restart. Server side `API_INTERNAL_URL` and `WEB_APP_URL` are read by `src/lib/catalog/env.ts`; production boot fails if either is missing. `src/instrumentation.ts` also validates auth env, `TRUSTED_PROXY_HOPS`, and the Stripe publishable key at Node server startup. `R2_PUBLIC_BASE_URL` is read at build time by `next.config.ts` to add a custom R2 image domain to `next/image` remote patterns (`*.r2.dev` is always allowed); changing it requires rebuilding the web app.
 - **Deployment**: the root `Dockerfile` `web` target runs the standalone server on `PORT`/`HOSTNAME`. One-origin reverse proxy deployments use `NEXT_PUBLIC_API_URL=/api`.
 - **Brand assets**: `BrandLogo` (`src/components/brand-logo.tsx`) renders `public/logo.webp` with the two tone wordmark in the storefront header, footer, and auth layout; `AdminLayout` renders `public/logo.webp` inline in the admin sidebar and mobile header; the home page hero (`src/app/(storefront)/page.tsx`) renders `public/logo-square.webp` directly via `next/image`. The remaining logo variants in `public/` (`logo.png`, `logo-square.png`, `logo.jpg`, `logo-square.jpg`) are intentionally retained for future brand use; do not remove them as unused.
 
