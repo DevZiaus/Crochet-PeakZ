@@ -5,8 +5,8 @@
  * and mobile Playwright projects. Covers AC-1, AC-2, AC-3, AC-4, AC-5, AC-8,
  * and AC-9, including WCAG 2.1 AA checks with `@axe-core/playwright`.
  */
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { assertNoAxeViolations } from "./support/axe";
 
 const BEAR_SLUG = "/shop/sunflower-amigurumi-bear";
 
@@ -52,14 +52,6 @@ async function signIn(
   await authField(page, "Password").fill(account.password);
   await authForm(page).getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/, { timeout: 20_000 });
-}
-
-/** Runs axe WCAG 2.1 AA checks on the current browser state. */
-async function assertNoAxeViolations(page: Page, label: string): Promise<void> {
-  const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-    .analyze();
-  expect(results.violations, `Axe violations (${label})`).toEqual([]);
 }
 
 /** Confirms neither the desktop trigger nor the mobile drawer Currency group renders. */

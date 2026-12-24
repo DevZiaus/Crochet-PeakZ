@@ -12,8 +12,8 @@
  * - Audits WCAG 2.1 AA with axe-core on `/cart` and on a storefront page with
  *   the cart drawer open in both light and dark themes.
  */
-import AxeBuilder from "@axe-core/playwright";
 import { test as base, expect, type Page } from "@playwright/test";
+import { assertNoAxeViolations } from "./support/axe";
 import { AuthDatabase } from "./support/auth-database";
 
 const BEAR_SLUG = "/shop/sunflower-amigurumi-bear";
@@ -243,10 +243,7 @@ test.describe("shopping cart end to end", () => {
     await expect(drawer).toBeVisible();
 
     // Light theme: open drawer
-    const drawerLight = await new AxeBuilder({ page })
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-      .analyze();
-    expect(drawerLight.violations).toEqual([]);
+    await assertNoAxeViolations(page, "cart drawer light");
 
     // Navigate to /cart (drawer closes automatically)
     await drawer.getByRole("link", { name: "View cart" }).click();
@@ -257,27 +254,18 @@ test.describe("shopping cart end to end", () => {
     await expect(drawer).toBeHidden();
 
     // Light theme: /cart page
-    const pageLight = await new AxeBuilder({ page })
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-      .analyze();
-    expect(pageLight.violations).toEqual([]);
+    await assertNoAxeViolations(page, "cart page light");
 
     // Switch to dark theme via the real ThemeToggle control
     await switchToDarkTheme(page, isMobile);
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
     // Dark theme: /cart page
-    const pageDark = await new AxeBuilder({ page })
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-      .analyze();
-    expect(pageDark.violations).toEqual([]);
+    await assertNoAxeViolations(page, "cart page dark");
 
     // Dark theme: open drawer
     await page.getByRole("button", { name: "Shopping cart, 1 item" }).click();
     await expect(drawer).toBeVisible();
-    const drawerDark = await new AxeBuilder({ page })
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-      .analyze();
-    expect(drawerDark.violations).toEqual([]);
+    await assertNoAxeViolations(page, "cart drawer dark");
   });
 });
