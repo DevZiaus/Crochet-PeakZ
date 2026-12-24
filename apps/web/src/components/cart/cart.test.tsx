@@ -72,7 +72,7 @@ function makeCartLine(overrides: Partial<CartLineDto> = {}): CartLineDto {
     variantId: VARIANT_ID_A,
     slug: "sunflower-bear",
     title: "Sunflower Amigurumi Bear",
-    imageUrl: "https://res.cloudinary.com/demo/image/upload/bear",
+    imageUrl: "https://pub-demo.r2.dev/bear",
     imageAlt: "A crocheted bear",
     variantLabel: "Honey Gold",
     productType: ProductType.STANDARD,

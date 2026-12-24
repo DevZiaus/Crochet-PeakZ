@@ -56,6 +56,10 @@ COPY . .
 # API URL as a build argument and rebuild the web image when it changes.
 ARG NEXT_PUBLIC_API_URL=http://localhost:4000/api
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+# Optional R2 public base URL. When it names a custom domain, next.config.ts
+# adds that hostname to next/image remotePatterns at build time.
+ARG R2_PUBLIC_BASE_URL=
+ENV R2_PUBLIC_BASE_URL=${R2_PUBLIC_BASE_URL}
 RUN npm run build:shared && npm run build --workspace=@crochet-peakz/web
 
 # ─── Web runtime ──────────────────────────────────────────────────────────────

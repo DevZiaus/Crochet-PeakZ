@@ -32,7 +32,7 @@ import { createStripeTestSupportRouter } from "./presentation/checkout/test-supp
 import { PrismaCartRepository } from "./infrastructure/database/cart.repository.js";
 import { PrismaCatalogRepository } from "./infrastructure/database/catalog.repository.js";
 import { PrismaCheckoutRepository } from "./infrastructure/database/checkout.repository.js";
-import { CloudinaryImageUrlResolver } from "./infrastructure/cloudinary/image-url-resolver.js";
+import { R2ImageUrlResolver } from "./infrastructure/r2/image-url-resolver.js";
 import { StripePaymentGateway } from "./infrastructure/payments/stripe-gateway.js";
 import { DisabledPaymentGateway } from "./infrastructure/payments/disabled-gateway.js";
 import { consoleCheckoutLogger } from "./infrastructure/payments/console-checkout-logger.js";
@@ -166,7 +166,7 @@ async function main(): Promise<void> {
     expirySweep: OrderExpirySweepHandle;
   } {
     const checkoutRepo = new PrismaCheckoutRepository(database.client);
-    const imageUrls = new CloudinaryImageUrlResolver(env.cloudinaryCloudName);
+    const imageUrls = new R2ImageUrlResolver(env.r2PublicBaseUrl);
     const tokens = new JwtTokenService({
       jwtSecret: env.jwtSecret,
       refreshSecret: env.jwtRefreshSecret,
@@ -231,7 +231,7 @@ async function main(): Promise<void> {
    * Builds the shopping cart router.
    */
   function buildCartRouter(): Router {
-    const imageUrls = new CloudinaryImageUrlResolver(env.cloudinaryCloudName);
+    const imageUrls = new R2ImageUrlResolver(env.r2PublicBaseUrl);
     const tokens = new JwtTokenService({
       jwtSecret: env.jwtSecret,
       refreshSecret: env.jwtRefreshSecret,
@@ -292,7 +292,7 @@ async function main(): Promise<void> {
   function buildCatalogRouter(): Router {
     const catalog: CatalogDependencies = {
       catalog: new PrismaCatalogRepository(database.client),
-      imageUrls: new CloudinaryImageUrlResolver(env.cloudinaryCloudName),
+      imageUrls: new R2ImageUrlResolver(env.r2PublicBaseUrl),
     };
 
     return createCatalogRouter(catalog);

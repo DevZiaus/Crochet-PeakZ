@@ -5,6 +5,6 @@ import type { ImageUrlResolver } from "../../domain/ports/image-url-resolver.js"
 export interface CatalogDependencies {
   /** Catalog persistence port. */
   catalog: CatalogRepository;
-  /** Cloudinary delivery URL resolver. */
+  /** R2 delivery URL resolver. */
   imageUrls: ImageUrlResolver;
 }

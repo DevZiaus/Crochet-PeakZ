@@ -11,13 +11,13 @@ vi.mock("next/image", () => ({
 
 const images = [
   {
-    url: "https://res.cloudinary.com/demo/image/upload/first",
+    url: "https://pub-demo.r2.dev/first",
     alt: "First image",
     isPrimary: true,
     displayOrder: 0,
   },
   {
-    url: "https://res.cloudinary.com/demo/image/upload/second",
+    url: "https://pub-demo.r2.dev/second",
     alt: "Second image",
     isPrimary: false,
     displayOrder: 1,

@@ -137,7 +137,7 @@ describeWithDatabase("Account cart API + PostgreSQL integration", () => {
       emailFrom: "test@example.com",
       contactEmail: "contact@example.com",
       contactEmailTransport: "log",
-      cloudinaryCloudName: "demo",
+      r2PublicBaseUrl: "https://pub-demo.r2.dev",
       googleClient: { id: "g-id", secret: "g-secret" },
       facebookClient: { id: "f-id", secret: "f-secret" },
     };

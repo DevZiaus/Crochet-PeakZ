@@ -45,7 +45,7 @@ export function makeProductSummary(
     productType: ProductType.STANDARD,
     priceBdt: 1800,
     priceUsd: 22,
-    primaryImageUrl: "https://res.cloudinary.com/demo/image/upload/bear",
+    primaryImageUrl: "https://pub-demo.r2.dev/bear",
     primaryImageAlt: "A crocheted bear",
     isFeatured: true,
     inStock: true,
@@ -70,7 +70,7 @@ export function makeProductDetail(
     description: "A soft, handmade bear worked in cotton.",
     images: [
       {
-        url: "https://res.cloudinary.com/demo/image/upload/bear",
+        url: "https://pub-demo.r2.dev/bear",
         alt: "A crocheted bear",
         isPrimary: true,
         displayOrder: 0,

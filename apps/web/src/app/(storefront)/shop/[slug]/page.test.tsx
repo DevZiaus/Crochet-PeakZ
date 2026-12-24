@@ -51,19 +51,19 @@ const productA = makeProductDetail({
   priceUsd: 22,
   images: [
     {
-      url: "https://res.cloudinary.com/demo/image/upload/a-1",
+      url: "https://pub-demo.r2.dev/a-1",
       alt: "Bear A first image",
       isPrimary: true,
       displayOrder: 0,
     },
     {
-      url: "https://res.cloudinary.com/demo/image/upload/a-2",
+      url: "https://pub-demo.r2.dev/a-2",
       alt: "Bear A second image",
       isPrimary: false,
       displayOrder: 1,
     },
     {
-      url: "https://res.cloudinary.com/demo/image/upload/a-3",
+      url: "https://pub-demo.r2.dev/a-3",
       alt: "Bear A third image",
       isPrimary: false,
       displayOrder: 2,
@@ -94,13 +94,13 @@ const productB = makeProductDetail({
   priceUsd: 30,
   images: [
     {
-      url: "https://res.cloudinary.com/demo/image/upload/b-1",
+      url: "https://pub-demo.r2.dev/b-1",
       alt: "Bear B first image",
       isPrimary: true,
       displayOrder: 0,
     },
     {
-      url: "https://res.cloudinary.com/demo/image/upload/b-2",
+      url: "https://pub-demo.r2.dev/b-2",
       alt: "Bear B second image",
       isPrimary: false,
       displayOrder: 1,

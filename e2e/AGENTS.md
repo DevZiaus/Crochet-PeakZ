@@ -31,7 +31,7 @@ npm run lint:e2e
 ## Conventions
 
 - **Own servers only**: `playwright.config.ts` sets `reuseExistingServer: false` for both API and web and builds and starts them fresh. The suite stops if a dev server holds port 3000 or 4000, so the test env overrides always apply.
-- **Isolation**: the API gets `CONTACT_EMAIL_TRANSPORT=log` and both servers get `STRIPE_TRANSPORT=fake`. Drive checkout outcomes with the fake payment form and `POST /api/test-support/stripe/events`, never live Stripe. Never call live Google or Facebook; auth specs use fake provider values and the seeded accounts.
+- **Isolation**: the API gets `CONTACT_EMAIL_TRANSPORT=log` and both servers get `STRIPE_TRANSPORT=fake` and `R2_PUBLIC_BASE_URL=https://pub-test.r2.dev`. Drive checkout outcomes with the fake payment form and `POST /api/test-support/stripe/events`, never live Stripe. Never call live Google or Facebook; auth specs use fake provider values and the seeded accounts.
 - **Fixtures**: `AuthDatabase.open()` connects using `DATABASE_URL` from `apps/api/.env`. Create accounts through it and always call `close()`, which deletes test orders, refresh tokens and users, restores stock, and removes tracked fake webhook events.
 - **Timestamps**: `pg` serializes a JavaScript `Date` in the server local zone, but Prisma reads `timestamp(3)` as UTC. `AuthDatabase` writes UTC text; reuse that helper instead of passing a raw `Date`.
 - **Serial runs**: `workers: 1` and `fullyParallel: false` because every spec shares one database. CI enables one retry and `forbidOnly`.

@@ -14,7 +14,7 @@ Key forces shaping the stack:
 2. **Real payments**: Stripe and PayPal (USD), SSLCommerz (BDT), and Cash on Delivery require secure, correct integrations. No room for "good enough" on money flows.
 3. **Dual audience**: Bangladesh (BDT, SSLCommerz, COD, domestic shipping) and international (USD, Stripe, PayPal, tiered shipping). The codebase must handle both cleanly.
 4. **Digital delivery**: crochet patterns need cryptographically signed, expiring download URLs with download limits. Cloud storage with signed URL support is mandatory.
-5. **Stateless constraint**: containers and PaaS dynos have ephemeral filesystems, so all user uploads and digital assets must reside in cloud storage (Cloudinary).
+5. **Stateless constraint**: containers and PaaS dynos have ephemeral filesystems, so all user uploads and digital assets must reside in cloud storage (Cloudflare R2).
 6. **TypeScript preference**: the developer works in TypeScript; the entire stack should be TypeScript for maximum type sharing.
 
 ## Options considered
@@ -84,4 +84,4 @@ The npm workspaces monorepo keeps the repository simple while enabling shared ty
 
 PostgreSQL with Prisma ORM provides the relational integrity this domain requires (products with variants and inventory, orders with items and status transitions, users with multiple addresses) with type safe queries that catch schema drift at compile time.
 
-Cloudinary is the only practical file storage choice given that containers and managed hosts have ephemeral filesystems and the need for image transformations (product thumbnails, responsive images) and signed URLs (digital pattern delivery).
+Cloudflare R2 is the practical file storage choice given that containers and managed hosts have ephemeral filesystems and the need for public media delivery and signed URLs (digital pattern delivery). R2 is S3 compatible, has no egress fees, and supports public buckets or custom domains alongside presigned downloads for private assets.

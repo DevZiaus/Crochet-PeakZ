@@ -65,6 +65,7 @@ export default defineConfig({
       env: {
         CONTACT_EMAIL_TRANSPORT: "log",
         STRIPE_TRANSPORT: "fake",
+        R2_PUBLIC_BASE_URL: "https://pub-test.r2.dev",
       },
     },
     {
@@ -79,6 +80,7 @@ export default defineConfig({
       stderr: "pipe",
       env: {
         STRIPE_TRANSPORT: "fake",
+        R2_PUBLIC_BASE_URL: "https://pub-test.r2.dev",
       },
     },
   ],
