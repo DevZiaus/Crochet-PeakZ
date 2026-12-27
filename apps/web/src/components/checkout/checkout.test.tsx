@@ -104,27 +104,50 @@ function makePayload(
 function makeOrderStatus(
   overrides?: Partial<CheckoutOrderStatusDto>,
 ): CheckoutOrderStatusDto {
+  const paymentStatus = overrides?.paymentStatus ?? "PAID";
+  const paidAt = paymentStatus === "PAID" ? "2026-12-01T10:05:00.000Z" : null;
   return {
     orderNumber: "CP-261201-0001",
     orderStatus: "CONFIRMED",
-    paymentStatus: "PAID",
+    paymentStatus,
+    paymentGateway: "STRIPE",
     currency: "BDT",
     subtotal: 1800,
     shipping: 170,
+    discount: 0,
     total: 1970,
+    shippingAddress: {
+      fullName: "Nadia Rahman",
+      phone: "+8801711000000",
+      streetAddress: "12 Rose Lane",
+      city: "Dhaka",
+      stateDivision: "Dhaka",
+      postalCode: "1205",
+      countryCode: "BD",
+      countryName: "Bangladesh",
+    },
+    notes: null,
+    digitalOnly: false,
     items: [
       {
         productTitle: "Sunflower Amigurumi Bear",
         variantDescription: "Golden Yellow",
         quantity: 1,
-        unitPrice: 1800,
-        totalPrice: 1800,
+        unitPrice: "1800.00",
+        totalPrice: "1800.00",
+        isDigital: false,
+        imageUrl: null,
+        productSlug: "sunflower-amigurumi-bear",
       },
     ],
     lastPaymentFailure: null,
     cancelReason: null,
     refundStatus: null,
     createdAt: "2026-12-01T10:00:00.000Z",
+    paidAt,
+    cancelledAt: null,
+    estimatedDeliveryMin: "2026-12-06",
+    estimatedDeliveryMax: "2026-12-08",
     ...overrides,
   };
 }
@@ -1343,8 +1366,11 @@ describe("OrderCompleteClient component (AC-15)", () => {
               productTitle: "Sunflower Amigurumi Bear",
               variantDescription: "Golden Yellow",
               quantity: 1,
-              unitPrice: 22,
-              totalPrice: 22,
+              unitPrice: "22.00",
+              totalPrice: "22.00",
+              isDigital: false,
+              imageUrl: null,
+              productSlug: "sunflower-amigurumi-bear",
             },
           ],
         })}

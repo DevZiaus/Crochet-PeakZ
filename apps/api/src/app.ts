@@ -12,6 +12,8 @@ export interface CheckoutRouters {
   stripeWebhookRouter?: Router | undefined;
   /** Test only `/api/test-support/stripe` router (mounted only in fake transport). */
   stripeTestSupportRouter?: Router | undefined;
+  /** Session and proxy guarded `/api/orders` router. */
+  ordersRouter?: Router | undefined;
 }
 
 /**
@@ -59,6 +61,7 @@ export function createApp(
   );
   app.use("/api/cart", express.json({ limit: "16kb" }));
   app.use("/api/checkout", express.json({ limit: "16kb" }));
+  app.use("/api/orders", express.json({ limit: "16kb" }));
   app.use("/api/test-support/stripe", express.json({ limit: "16kb" }));
   app.use(express.json({ limit: "1mb" }));
 
@@ -74,6 +77,10 @@ export function createApp(
 
   if (checkoutRouters?.checkoutRouter) {
     app.use("/api/checkout", checkoutRouters.checkoutRouter);
+  }
+
+  if (checkoutRouters?.ordersRouter) {
+    app.use("/api/orders", checkoutRouters.ordersRouter);
   }
 
   if (checkoutRouters?.stripeTestSupportRouter) {

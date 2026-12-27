@@ -88,6 +88,30 @@ server {
         proxy_set_header X-Forwarded-Host $host;
     }
 
+    # Order tracking calls also go to the Next.js proxy so it can attach the
+    # shared secret and relay or refresh session cookies.
+    location = /api/orders {
+        client_max_body_size 16k;
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+    }
+
+    location /api/orders/ {
+        client_max_body_size 16k;
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+    }
+
     # Inbound payment webhooks go straight to Express with the raw body
     # untouched for Stripe signature verification (1m body cap).
     location /api/webhooks/ {

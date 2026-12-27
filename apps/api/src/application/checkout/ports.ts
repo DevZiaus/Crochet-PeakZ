@@ -4,6 +4,7 @@ import type {
   OrderCancelReason,
   OrderStatus,
   PaymentAttemptStatus,
+  PaymentGateway as PaymentGatewayCode,
   PaymentMode,
   PaymentRefundStatus,
   PaymentStatus,
@@ -154,20 +155,40 @@ export interface PaymentRecord {
   updatedAt: Date;
 }
 
+/** Joined product snapshot used to resolve current visibility and thumbnails. */
+export interface OrderItemProductRecord {
+  slug: string;
+  isActive: boolean;
+  deletedAt: Date | null;
+  leadTimeDays: number;
+  primaryImageUrl: string | null;
+}
+
 /** Persisted OrderItem projection. */
 export interface OrderItemRecord {
   id: string;
   productId: string;
   variantId: string | null;
   productTitle: string;
+  productSlug: string | null;
   variantDescription: string | null;
+  imageKey: string | null;
   unitPrice: number;
   quantity: number;
   totalPrice: number;
   isDigital: boolean;
+  product: OrderItemProductRecord | null;
 }
 
-/** Persisted Order projection with its items and payment attempts. */
+/** Persisted OrderStatusEvent projection. */
+export interface OrderStatusEventRecord {
+  id: string;
+  status: OrderStatus;
+  note: string | null;
+  createdAt: Date;
+}
+
+/** Persisted Order projection with its items, events, and payment attempts. */
 export interface OrderRecord {
   id: string;
   orderNumber: string;
@@ -179,19 +200,27 @@ export interface OrderRecord {
   totalAmount: number;
   orderStatus: OrderStatus;
   paymentStatus: PaymentStatus;
+  paymentGateway: PaymentGatewayCode;
   transactionId: string | null;
   shippingAddress: unknown;
   billingAddress: unknown;
+  digitalOnly: boolean;
   notes: string | null;
   expiresAt: Date | null;
   checkoutFingerprint: string | null;
   paidAt: Date | null;
+  estimatedDeliveryMin: Date | null;
+  estimatedDeliveryMax: Date | null;
   cancelledAt: Date | null;
   cancelReason: OrderCancelReason | null;
+  courierName: string | null;
+  trackingNumber: string | null;
+  trackingUrl: string | null;
   createdAt: Date;
   updatedAt: Date;
   items: OrderItemRecord[];
   payments: PaymentRecord[];
+  statusEvents: OrderStatusEventRecord[];
 }
 
 /** Snapshot loaded inside or outside the customer's locked cart context. */
@@ -328,6 +357,9 @@ export interface CheckoutRepository {
 
   /** Finds an order by ID. */
   findOrderById(orderId: string): Promise<OrderRecord | null>;
+
+  /** Lists a user's latest non-REPLACED orders ordered newest first. */
+  listRecentOrdersByUser(userId: string, limit: number): Promise<OrderRecord[]>;
 
   /** Finds an order by a `Payment.providerReference`, falling back to `orderId`. */
   findOrderByProviderReferenceOrId(

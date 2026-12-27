@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   orderAddressSchema,
+  ORDER_CANCEL_REASON_MESSAGES,
   type CurrencyCode,
   type OrderCancelReason,
   type PaymentRefundStatus,
@@ -24,6 +25,7 @@ import {
   type ShippingZoneSnapshot,
 } from "../../domain/checkout/index.js";
 import { InsufficientStockRollbackError } from "../../application/checkout/errors.js";
+import { computeEstimatedDeliveryWindow } from "../../domain/orders/index.js";
 import type {
   CheckoutCartContext,
   CheckoutRepository,
@@ -80,8 +82,30 @@ interface CounterRow {
 const ORDER_INCLUDE = {
   items: {
     orderBy: [{ id: "asc" as const }],
+    include: {
+      product: {
+        select: {
+          slug: true,
+          isActive: true,
+          deletedAt: true,
+          leadTimeDays: true,
+          images: {
+            orderBy: [
+              { isPrimary: "desc" as const },
+              { displayOrder: "asc" as const },
+              { id: "asc" as const },
+            ],
+            take: 1,
+            select: { imageUrl: true },
+          },
+        },
+      },
+    },
   },
   payments: {
+    orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
+  },
+  statusEvents: {
     orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
   },
 };
@@ -124,15 +148,22 @@ function mapOrder(row: PrismaOrderWithRelations): OrderRecord {
     totalAmount: row.totalAmount.toNumber(),
     orderStatus: row.orderStatus,
     paymentStatus: row.paymentStatus,
+    paymentGateway: row.paymentGateway,
     transactionId: row.transactionId,
     shippingAddress: row.shippingAddress,
     billingAddress: row.billingAddress,
+    digitalOnly: row.digitalOnly,
     notes: row.notes,
     expiresAt: row.expiresAt,
     checkoutFingerprint: row.checkoutFingerprint,
     paidAt: row.paidAt,
+    estimatedDeliveryMin: row.estimatedDeliveryMin,
+    estimatedDeliveryMax: row.estimatedDeliveryMax,
     cancelledAt: row.cancelledAt,
     cancelReason: row.cancelReason,
+    courierName: row.courierName,
+    trackingNumber: row.trackingNumber,
+    trackingUrl: row.trackingUrl,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     items: row.items.map((item) => ({
@@ -140,13 +171,28 @@ function mapOrder(row: PrismaOrderWithRelations): OrderRecord {
       productId: item.productId,
       variantId: item.variantId,
       productTitle: item.productTitle,
+      productSlug: item.productSlug,
       variantDescription: item.variantDescription,
+      imageKey: item.imageKey,
       unitPrice: item.unitPrice.toNumber(),
       quantity: item.quantity,
       totalPrice: item.totalPrice.toNumber(),
       isDigital: item.isDigital,
+      product: {
+        slug: item.product.slug,
+        isActive: item.product.isActive,
+        deletedAt: item.product.deletedAt,
+        leadTimeDays: item.product.leadTimeDays,
+        primaryImageUrl: item.product.images[0]?.imageUrl ?? null,
+      },
     })),
     payments: row.payments.map(mapPayment),
+    statusEvents: row.statusEvents.map((event) => ({
+      id: event.id,
+      status: event.status,
+      note: event.note,
+      createdAt: event.createdAt,
+    })),
   };
 }
 
@@ -501,6 +547,22 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     return row ? mapOrder(row) : null;
   }
 
+  async listRecentOrdersByUser(
+    userId: string,
+    limit: number,
+  ): Promise<OrderRecord[]> {
+    const rows = await this.prisma.order.findMany({
+      where: {
+        userId,
+        OR: [{ cancelReason: null }, { cancelReason: { not: "REPLACED" } }],
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit,
+      include: ORDER_INCLUDE,
+    });
+    return rows.map(mapOrder);
+  }
+
   async findOrderByProviderReferenceOrId(
     providerReference: string,
     fallbackOrderId: string | undefined,
@@ -661,6 +723,15 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
                 updatedAt: newOrder.now,
               },
             });
+
+            await tx.orderStatusEvent.create({
+              data: {
+                orderId: replaceOrder.id,
+                status: "CANCELLED",
+                note: ORDER_CANCEL_REASON_MESSAGES.REPLACED,
+                createdAt: newOrder.now,
+              },
+            });
           }
 
           const deltas = computeSortedStockDeltas(
@@ -705,6 +776,38 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
           const addressJson =
             newOrder.shippingAddress as unknown as Prisma.InputJsonValue;
 
+          const productIds = [
+            ...new Set(newOrder.items.map((item) => item.productId)),
+          ];
+          const productSnapshots =
+            productIds.length === 0
+              ? []
+              : await tx.product.findMany({
+                  where: { id: { in: productIds } },
+                  select: {
+                    id: true,
+                    slug: true,
+                    images: {
+                      orderBy: [
+                        { isPrimary: "desc" },
+                        { displayOrder: "asc" },
+                        { id: "asc" },
+                      ],
+                      take: 1,
+                      select: { imageUrl: true },
+                    },
+                  },
+                });
+          const snapshotByProductId = new Map(
+            productSnapshots.map((product) => [
+              product.id,
+              {
+                slug: product.slug,
+                imageKey: product.images[0]?.imageUrl ?? null,
+              },
+            ]),
+          );
+
           const created = await tx.order.create({
             data: {
               orderNumber,
@@ -726,16 +829,30 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
               createdAt: newOrder.now,
               updatedAt: newOrder.now,
               items: {
-                create: newOrder.items.map((item) => ({
-                  productId: item.productId,
-                  variantId: item.variantId,
-                  productTitle: item.productTitle,
-                  variantDescription: item.variantDescription,
-                  unitPrice: item.unitPrice,
-                  quantity: item.quantity,
-                  totalPrice: item.totalPrice,
-                  isDigital: false,
-                })),
+                create: newOrder.items.map((item) => {
+                  const snapshot = snapshotByProductId.get(item.productId);
+                  return {
+                    productId: item.productId,
+                    variantId: item.variantId,
+                    productTitle: item.productTitle,
+                    productSlug: snapshot?.slug ?? null,
+                    variantDescription: item.variantDescription,
+                    imageKey: snapshot?.imageKey ?? null,
+                    unitPrice: item.unitPrice,
+                    quantity: item.quantity,
+                    totalPrice: item.totalPrice,
+                    isDigital: false,
+                  };
+                }),
+              },
+              statusEvents: {
+                create: [
+                  {
+                    status: "PENDING_PAYMENT",
+                    note: null,
+                    createdAt: newOrder.now,
+                  },
+                ],
               },
             },
             include: ORDER_INCLUDE,
@@ -1203,6 +1320,15 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         return false;
       }
 
+      await tx.orderStatusEvent.create({
+        data: {
+          orderId: input.orderId,
+          status: "CANCELLED",
+          note: ORDER_CANCEL_REASON_MESSAGES[input.reason],
+          createdAt: input.now,
+        },
+      });
+
       await tx.payment.updateMany({
         where: {
           orderId: input.orderId,
@@ -1336,6 +1462,15 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
       if (updated !== 1) {
         return false;
       }
+
+      await tx.orderStatusEvent.create({
+        data: {
+          orderId: input.orderId,
+          status: "CANCELLED",
+          note: ORDER_CANCEL_REASON_MESSAGES.PAYMENT_MISMATCH,
+          createdAt: input.now,
+        },
+      });
 
       await tx.payment.updateMany({
         where: {
@@ -1545,16 +1680,59 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
         }
       }
 
+      const parsedShippingAddress = orderAddressSchema.safeParse(
+        currentOrder.shippingAddress,
+      );
+      const shippingPolicy = await tx.storeSettings.findUnique({
+        where: { key: "shipping_policy" },
+        select: { value: true },
+      });
+      const deliveryWindow =
+        currentOrder.estimatedDeliveryMin !== null &&
+        currentOrder.estimatedDeliveryMax !== null
+          ? {
+              estimatedDeliveryMin: currentOrder.estimatedDeliveryMin,
+              estimatedDeliveryMax: currentOrder.estimatedDeliveryMax,
+            }
+          : computeEstimatedDeliveryWindow({
+              paidAt: input.now,
+              digitalOnly: currentOrder.digitalOnly,
+              shippingAddress: parsedShippingAddress.success
+                ? parsedShippingAddress.data
+                : null,
+              items: currentOrder.items.map((item) => ({
+                product: item.product,
+                isDigital: item.isDigital,
+              })),
+              shippingPolicy: shippingPolicy?.value,
+              onPolicyFallback: () => {
+                console.warn(
+                  "[checkout] Invalid shipping_policy setting; using default delivery window policy.",
+                );
+              },
+            });
+
       await tx.order.update({
         where: { id: input.orderId },
         data: {
           orderStatus: "CONFIRMED",
           paymentStatus: "PAID",
           paidAt: input.now,
+          estimatedDeliveryMin: deliveryWindow?.estimatedDeliveryMin ?? null,
+          estimatedDeliveryMax: deliveryWindow?.estimatedDeliveryMax ?? null,
           transactionId: input.providerReference,
           cancelledAt: null,
           cancelReason: null,
           updatedAt: input.now,
+        },
+      });
+
+      await tx.orderStatusEvent.create({
+        data: {
+          orderId: input.orderId,
+          status: "CONFIRMED",
+          note: null,
+          createdAt: input.now,
         },
       });
 

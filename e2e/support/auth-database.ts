@@ -47,6 +47,63 @@ export interface VerificationTokenOptions {
   sentAt?: Date;
 }
 
+/** One recorded status event for a seeded order. */
+export interface SeedOrderStatusEvent {
+  status:
+    | "PENDING_PAYMENT"
+    | "CONFIRMED"
+    | "PROCESSING"
+    | "HANDCRAFTING"
+    | "READY_TO_SHIP"
+    | "SHIPPED"
+    | "DELIVERED"
+    | "CANCELLED"
+    | "REFUNDED";
+  note?: string | null;
+  createdAt: Date;
+}
+
+/** Options for seeding an order directly in PostgreSQL. */
+export interface SeedOrderOptions {
+  userId: string;
+  orderNumber?: string;
+  orderStatus?:
+    | "PENDING_PAYMENT"
+    | "CONFIRMED"
+    | "PROCESSING"
+    | "HANDCRAFTING"
+    | "READY_TO_SHIP"
+    | "SHIPPED"
+    | "DELIVERED"
+    | "CANCELLED"
+    | "REFUNDED";
+  paymentStatus?: "UNPAID" | "PAID" | "FAILED" | "REFUNDED";
+  cancelReason?:
+    "EXPIRED" | "PAYMENT_FAILED" | "PAYMENT_MISMATCH" | "REPLACED" | null;
+  refundStatus?: "PENDING" | "SUCCEEDED" | "FAILED" | "CANCELED" | null;
+  productSlug?: string;
+  notes?: string | null;
+  createdAt?: Date;
+  paidAt?: Date | null;
+  cancelledAt?: Date | null;
+  estimatedDeliveryMin?: string | null;
+  estimatedDeliveryMax?: string | null;
+  courierName?: string | null;
+  trackingNumber?: string | null;
+  trackingUrl?: string | null;
+  statusEvents?: SeedOrderStatusEvent[];
+  quantity?: number;
+  unitPrice?: number;
+}
+
+/** A seeded order's identifiers. */
+export interface SeededOrder {
+  id: string;
+  orderNumber: string;
+}
+
+let seedOrderCounter = 0;
+
 /** Options for a reset token. */
 export interface ResetTokenOptions {
   expiresAt?: Date;
@@ -253,6 +310,208 @@ export class AuthDatabase {
    */
   trackWebhookEventId(eventId: string): void {
     this.trackedWebhookEventIds.push(eventId);
+  }
+
+  /**
+   * Inserts an order row with its snapshot line item, status events, and an
+   * optional refund payment for tracking page fixtures. Orders are removed by
+   * {@link close} together with the account.
+   *
+   * @param options Order state to write.
+   * @returns The seeded order's id and number.
+   */
+  async seedOrder(options: SeedOrderOptions): Promise<SeededOrder> {
+    const productResult = await this.client.query<{
+      id: string;
+      title: string;
+      slug: string;
+    }>(
+      `SELECT id, title, slug
+       FROM products
+       WHERE slug = $1
+       LIMIT 1`,
+      [options.productSlug ?? "sunflower-amigurumi-bear"],
+    );
+    const product = productResult.rows[0];
+    if (!product) {
+      throw new Error(
+        `Seed product ${options.productSlug ?? "sunflower-amigurumi-bear"} not found. Run the database seed first.`,
+      );
+    }
+
+    seedOrderCounter += 1;
+    const id = randomUUID();
+    const orderNumber =
+      options.orderNumber ??
+      `CP-261227-${String(Date.now()).slice(-7)}${String(seedOrderCounter)}`;
+    const orderStatus = options.orderStatus ?? "CONFIRMED";
+    const paymentStatus =
+      options.paymentStatus ??
+      (orderStatus === "CANCELLED" ? "UNPAID" : "PAID");
+    const createdAt = options.createdAt ?? new Date();
+    const paidAt =
+      options.paidAt === undefined
+        ? orderStatus === "PENDING_PAYMENT" || orderStatus === "CANCELLED"
+          ? null
+          : createdAt
+        : options.paidAt;
+    const quantity = options.quantity ?? 1;
+    const unitPrice = options.unitPrice ?? 1800;
+    const subtotal = unitPrice * quantity;
+    const total = subtotal + 170;
+    const estimatedDeliveryMin =
+      options.estimatedDeliveryMin === undefined
+        ? orderStatus === "PENDING_PAYMENT" || orderStatus === "CANCELLED"
+          ? null
+          : "2027-01-02"
+        : options.estimatedDeliveryMin;
+    const estimatedDeliveryMax =
+      options.estimatedDeliveryMax === undefined
+        ? orderStatus === "PENDING_PAYMENT" || orderStatus === "CANCELLED"
+          ? null
+          : "2027-01-04"
+        : options.estimatedDeliveryMax;
+    const shippingAddress = {
+      fullName: "Nadia Rahman",
+      phone: "+880 1711-000000",
+      streetAddress: "House 12, Road 4, Dhanmondi",
+      city: "Dhaka",
+      stateDivision: "Dhaka",
+      postalCode: "1205",
+      countryCode: "BD",
+      countryName: "Bangladesh",
+    };
+
+    await this.client.query(
+      `INSERT INTO orders (
+         id, order_number, user_id, currency, subtotal_amount, shipping_amount,
+         discount_amount, total_amount, order_status, payment_status,
+         payment_gateway, shipping_address, digital_only, notes, paid_at,
+         estimated_delivery_min, estimated_delivery_max, courier_name,
+         tracking_number, tracking_url, cancelled_at, cancel_reason,
+         created_at, updated_at
+       )
+       VALUES (
+         $1, $2, $3, 'BDT', $4, 170, 0, $5, $6, $7, 'STRIPE', $8::jsonb,
+         false, $9, $10, $11::date, $12::date, $13, $14, $15, $16, $17, $18, $18
+       )`,
+      [
+        id,
+        orderNumber,
+        options.userId,
+        subtotal,
+        total,
+        orderStatus,
+        paymentStatus,
+        JSON.stringify(shippingAddress),
+        options.notes ?? null,
+        paidAt ? utcTimestamp(paidAt) : null,
+        estimatedDeliveryMin,
+        estimatedDeliveryMax,
+        options.courierName ?? null,
+        options.trackingNumber ?? null,
+        options.trackingUrl ?? null,
+        options.cancelledAt ? utcTimestamp(options.cancelledAt) : null,
+        options.cancelReason ?? null,
+        utcTimestamp(createdAt),
+      ],
+    );
+
+    await this.client.query(
+      `INSERT INTO order_items (
+         id, order_id, product_id, product_title, product_slug,
+         variant_description, image_key, unit_price, quantity, total_price,
+         is_digital
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false)`,
+      [
+        randomUUID(),
+        id,
+        product.id,
+        product.title,
+        product.slug,
+        "Golden Yellow",
+        "crochet-peakz/products/sunflower-bear-main",
+        unitPrice,
+        quantity,
+        subtotal,
+      ],
+    );
+
+    const events: SeedOrderStatusEvent[] =
+      options.statusEvents ??
+      (orderStatus === "PENDING_PAYMENT"
+        ? [{ status: "PENDING_PAYMENT", createdAt }]
+        : [
+            {
+              status: "PENDING_PAYMENT",
+              createdAt: new Date(createdAt.getTime() - 60_000),
+            },
+            { status: orderStatus, createdAt },
+          ]);
+    for (const event of events) {
+      await this.client.query(
+        `INSERT INTO order_status_events (id, order_id, status, note, created_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          randomUUID(),
+          id,
+          event.status,
+          event.note ?? null,
+          utcTimestamp(event.createdAt),
+        ],
+      );
+    }
+
+    if (options.refundStatus) {
+      await this.client.query(
+        `INSERT INTO payments (
+           id, order_id, gateway, provider_reference, amount, currency, status,
+           refund_id, refund_status, created_at, updated_at
+         )
+         VALUES ($1, $2, 'STRIPE', $3, $4, 'BDT', 'SUCCEEDED', $5, $6, $7, $7)`,
+        [
+          randomUUID(),
+          id,
+          `pi_seed_${randomUUID().slice(0, 18)}`,
+          total,
+          `re_seed_${randomUUID().slice(0, 18)}`,
+          options.refundStatus,
+          utcTimestamp(createdAt),
+        ],
+      );
+    }
+
+    return { id, orderNumber };
+  }
+
+  /**
+   * Moves a seeded order to a new status and appends a matching status event,
+   * simulating fulfillment progress while a tracking page is open.
+   *
+   * @param orderId Seeded order id.
+   * @param status New status.
+   */
+  async setOrderStatus(
+    orderId: string,
+    status:
+      | "CONFIRMED"
+      | "PROCESSING"
+      | "HANDCRAFTING"
+      | "READY_TO_SHIP"
+      | "SHIPPED"
+      | "DELIVERED",
+  ): Promise<void> {
+    const now = new Date();
+    await this.client.query(
+      `UPDATE orders SET order_status = $2, updated_at = $3 WHERE id = $1`,
+      [orderId, status, utcTimestamp(now)],
+    );
+    await this.client.query(
+      `INSERT INTO order_status_events (id, order_id, status, created_at)
+       VALUES ($1, $2, $3, $4)`,
+      [randomUUID(), orderId, status, utcTimestamp(now)],
+    );
   }
 
   /** Deletes every account this fixture created (plus orders, restoring stock, and tracked webhook events) and closes the connection. */

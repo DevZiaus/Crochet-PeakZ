@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Loader2,
   LogOut,
+  Package,
   RotateCw,
   User as UserIcon,
 } from "lucide-react";
@@ -163,6 +164,12 @@ function AccountMenu() {
           </span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem asChild className="min-h-11">
+          <Link href="/track-order">
+            <Package className="size-4" aria-hidden="true" />
+            Track Order
+          </Link>
+        </DropdownMenuItem>
         {user.role === "ADMIN" ? (
           <DropdownMenuItem asChild>
             <Link href="/admin">

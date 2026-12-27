@@ -50,6 +50,10 @@ describe("Footer", () => {
       "href",
       "/data-deletion",
     );
+    expect(screen.getByRole("link", { name: "Track Order" })).toHaveAttribute(
+      "href",
+      "/track-order",
+    );
     expect(screen.getByRole("link", { name: "Facebook" })).toHaveAttribute(
       "href",
       "https://www.facebook.com/crochet.peakz",

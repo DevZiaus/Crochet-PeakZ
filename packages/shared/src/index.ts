@@ -181,3 +181,22 @@ export {
   type CheckoutOrderStatusResponse,
   type FakeStripeEventOutcome,
 } from "./checkout/index.js";
+export {
+  ORDER_STATUS_LABELS,
+  ORDER_CANCEL_REASON_MESSAGES,
+  ORDER_CANCEL_REASON_LABELS,
+  PAYMENT_GATEWAY_LABELS,
+  PAYMENT_STATUS_LABELS,
+  ORDER_REFUND_BANNER_MESSAGES,
+  normalizeOrderNumber,
+  normalizedOrderNumberSchema,
+  normalizedOrderNumberInputSchema,
+  type OrderLineItemDto,
+  type OrderPaymentFailureDto,
+  type OrderStatusEventDto,
+  type OrderSummaryDto,
+  type OrderDetailDto,
+  type OrderListResponse,
+  type OrderDetailResponse,
+  type NormalizedOrderNumberInput,
+} from "./orders/index.js";

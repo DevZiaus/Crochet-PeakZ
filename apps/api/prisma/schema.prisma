@@ -311,11 +311,14 @@ model Order {
   billingAddress      Json?              @map("billing_address")
   digitalOnly         Boolean            @default(false) @map("digital_only")
   trackingNumber      String?            @map("tracking_number") @db.VarChar(100)
+  trackingUrl         String?            @map("tracking_url") @db.VarChar(500)
   courierName         String?            @map("courier_name") @db.VarChar(100)
   notes               String?
   expiresAt           DateTime?          @map("expires_at")
   checkoutFingerprint String?            @map("checkout_fingerprint") @db.VarChar(64)
   paidAt              DateTime?          @map("paid_at")
+  estimatedDeliveryMin DateTime?         @map("estimated_delivery_min") @db.Date
+  estimatedDeliveryMax DateTime?         @map("estimated_delivery_max") @db.Date
   cancelledAt         DateTime?          @map("cancelled_at")
   cancelReason        OrderCancelReason? @map("cancel_reason")
   createdAt           DateTime           @default(now()) @map("created_at")
@@ -323,6 +326,7 @@ model Order {
   digitalDownloads    DigitalDownload[]
   items               OrderItem[]
   payments            Payment[]
+  statusEvents        OrderStatusEvent[]
   coupon              Coupon?            @relation(fields: [couponId], references: [id])
   user                User               @relation(fields: [userId], references: [id])
   reviews             Review[]
@@ -331,7 +335,21 @@ model Order {
   @@index([couponId])
   @@index([userId, orderStatus])
   @@index([orderStatus, expiresAt])
+  @@index([userId, createdAt(sort: Desc)])
   @@map("orders")
+}
+
+/// Append only record of an order's status transitions.
+model OrderStatusEvent {
+  id        String      @id @default(uuid(7))
+  orderId   String      @map("order_id")
+  status    OrderStatus
+  note      String?     @db.VarChar(500)
+  createdAt DateTime    @default(now()) @map("created_at")
+  order     Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+  @@map("order_status_events")
 }
 
 /// A single payment gateway attempt tied to an order. Never deleted.
@@ -386,7 +404,9 @@ model OrderItem {
   productId          String          @map("product_id")
   variantId          String?         @map("variant_id")
   productTitle       String          @map("product_title") @db.VarChar(255)
+  productSlug        String?         @map("product_slug") @db.VarChar(255)
   variantDescription String?         @map("variant_description") @db.VarChar(255)
+  imageKey           String?         @map("image_key") @db.VarChar(500)
   unitPrice          Decimal         @map("unit_price") @db.Decimal(12, 2)
   quantity           Int
   totalPrice         Decimal         @map("total_price") @db.Decimal(12, 2)
