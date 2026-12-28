@@ -9,43 +9,43 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 
 ## At a glance
 
-| #   | Feature                            | Phase      | Status      |
-| --- | ---------------------------------- | ---------- | ----------- |
-| 1   | Stack & architecture               | Foundation | done        |
-| 2   | Coding standards & tooling         | Foundation | done        |
-| 3   | Data model                         | Foundation | done        |
-| 4   | Design system & UI foundation      | Foundation | done        |
-| 5   | Customer auth                      | Slice 1    | done        |
-| 6   | Product catalog storefront         | Slice 1    | done        |
-| 7   | Currency switcher                  | Slice 1    | done        |
-| 8   | Shopping cart                      | Slice 1    | done        |
-| 9   | Checkout & Stripe payment          | Slice 1    | done        |
-| 10  | Order confirmation & tracking      | Slice 1    | in-progress |
-| 11  | PayPal integration                 | Deferred   | dropped     |
-| 12  | COD & manual payment               | Slice 2    | planned     |
-| 13  | Shipping engine                    | Slice 2    | planned     |
-| 14  | Digital product catalog & delivery | Slice 3    | planned     |
-| 15  | Custom commission request flow     | Slice 4    | planned     |
-| 16  | Admin commission review & quoting  | Slice 4    | planned     |
-| 17  | Admin dashboard & analytics        | Slice 5    | planned     |
-| 18  | Product management (admin)         | Slice 5    | planned     |
-| 19  | Order management (admin)           | Slice 5    | planned     |
-| 20  | Payment gateway & store settings   | Slice 5    | planned     |
-| 21  | Coupon & discount system           | Slice 5    | planned     |
-| 34  | BanglaQR payment                   | Slice 6    | planned     |
-| 35  | Pre order / OOAK product type      | Slice 7    | planned     |
-| 22  | Customer dashboard & order history | Slice 8    | planned     |
-| 23  | Address book management            | Slice 8    | planned     |
-| 24  | Reviews & ratings                  | Slice 8    | planned     |
-| 25  | Blog CMS                           | Slice 9    | planned     |
-| 26  | Meta Pixel & analytics tracking    | Slice 9    | planned     |
-| 27  | Transactional email system         | Slice 9    | planned     |
-| 28  | SEO                                | Slice 10   | planned     |
-| 29  | Cookie consent & legal pages       | Slice 10   | planned     |
-| 30  | Accessibility                      | Slice 10   | planned     |
-| 31  | Error monitoring                   | Slice 10   | planned     |
-| 32  | Internationalization               | Slice 10   | planned     |
-| 33  | Rate limiting & abuse protection   | Slice 10   | planned     |
+| #   | Feature                            | Phase      | Status  |
+| --- | ---------------------------------- | ---------- | ------- |
+| 1   | Stack & architecture               | Foundation | done    |
+| 2   | Coding standards & tooling         | Foundation | done    |
+| 3   | Data model                         | Foundation | done    |
+| 4   | Design system & UI foundation      | Foundation | done    |
+| 5   | Customer auth                      | Slice 1    | done    |
+| 6   | Product catalog storefront         | Slice 1    | done    |
+| 7   | Currency switcher                  | Slice 1    | done    |
+| 8   | Shopping cart                      | Slice 1    | done    |
+| 9   | Checkout & Stripe payment          | Slice 1    | done    |
+| 10  | Order confirmation & tracking      | Slice 1    | done    |
+| 11  | PayPal integration                 | Deferred   | dropped |
+| 12  | COD & manual payment               | Slice 2    | planned |
+| 13  | Shipping engine                    | Slice 2    | planned |
+| 14  | Digital product catalog & delivery | Slice 3    | planned |
+| 15  | Custom commission request flow     | Slice 4    | planned |
+| 16  | Admin commission review & quoting  | Slice 4    | planned |
+| 17  | Admin dashboard & analytics        | Slice 5    | planned |
+| 18  | Product management (admin)         | Slice 5    | planned |
+| 19  | Order management (admin)           | Slice 5    | planned |
+| 20  | Payment gateway & store settings   | Slice 5    | planned |
+| 21  | Coupon & discount system           | Slice 5    | planned |
+| 34  | BanglaQR payment                   | Slice 6    | planned |
+| 35  | Pre order / OOAK product type      | Slice 7    | planned |
+| 22  | Customer dashboard & order history | Slice 8    | planned |
+| 23  | Address book management            | Slice 8    | planned |
+| 24  | Reviews & ratings                  | Slice 8    | planned |
+| 25  | Blog CMS                           | Slice 9    | planned |
+| 26  | Meta Pixel & analytics tracking    | Slice 9    | planned |
+| 27  | Transactional email system         | Slice 9    | planned |
+| 28  | SEO                                | Slice 10   | planned |
+| 29  | Cookie consent & legal pages       | Slice 10   | planned |
+| 30  | Accessibility                      | Slice 10   | planned |
+| 31  | Error monitoring                   | Slice 10   | planned |
+| 32  | Internationalization               | Slice 10   | planned |
+| 33  | Rate limiting & abuse protection   | Slice 10   | planned |
 
 ## Foundations
 
@@ -206,7 +206,7 @@ Checkout wizard: address entry, shipping calculation (flat rate for now), order 
 - [x] Review it (fresh model): `/check review checkout & Stripe payment` (`docs/reviews/2026-12-22-feat-checkout-stripe-payment-muse.md`)
 - [x] Document it: `/document checkout & Stripe payment`
 
-### 10. Order confirmation & tracking · in-progress
+### 10. Order confirmation & tracking · done
 
 Confirmation page after successful payment showing order number, items, totals, and estimated delivery. Basic order status display for customers (the status stages from the spec).
 
@@ -222,7 +222,7 @@ Confirmation page after successful payment showing order number, items, totals, 
 - [x] Verify it: `/check verify order confirmation & tracking`
 - [x] Test it: `/test order confirmation & tracking`
 - [x] Review it (fresh model): `/check review order confirmation & tracking` (`docs/reviews/2026-12-28-feat-order-confirmation-and-tracking.md`)
-- [ ] Document it: `/document order confirmation & tracking`
+- [x] Document it: `/document order confirmation & tracking`
 
 ## Slice 2: Full payments
 
