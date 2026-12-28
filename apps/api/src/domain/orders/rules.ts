@@ -1,5 +1,21 @@
+import {
+  FULFILLMENT_STAGES,
+  isFulfillmentStatus,
+  projectFulfillmentStepper as projectFulfillmentStepsShared,
+  sanitizeTrackingUrl,
+  type FulfillmentStage,
+  type FulfillmentStepState,
+  type OrderStatus,
+} from "@crochet-peakz/shared";
 import { getDhakaDateParts } from "../checkout/rules.js";
-import type { OrderStatus } from "@crochet-peakz/shared";
+
+export {
+  FULFILLMENT_STAGES,
+  isFulfillmentStatus,
+  sanitizeTrackingUrl,
+  type FulfillmentStage,
+  type FulfillmentStepState,
+};
 
 /** Normalized delivery policy used for delivery window calculations. */
 export interface DeliveryPolicy {
@@ -37,23 +53,7 @@ export interface ComputeEstimatedDeliveryWindowInput {
   onPolicyFallback?: () => void;
 }
 
-/** Parsed fulfillment stage states. */
-export type FulfillmentStepState = "completed" | "current" | "upcoming";
-
-/** Six fulfillment stages shown in the tracking stepper. */
-export const FULFILLMENT_STAGES = [
-  "CONFIRMED",
-  "PROCESSING",
-  "HANDCRAFTING",
-  "READY_TO_SHIP",
-  "SHIPPED",
-  "DELIVERED",
-] as const;
-
-/** One fulfillment stage. */
-export type FulfillmentStage = (typeof FULFILLMENT_STAGES)[number];
-
-/** Projected stepper step. */
+/** Projected stepper step with Date timestamps. */
 export interface FulfillmentStep {
   status: FulfillmentStage;
   state: FulfillmentStepState;
@@ -177,83 +177,33 @@ export function computeEstimatedDeliveryWindow(
 }
 
 /**
- * Returns a trimmed URL only when it is a valid https URL with a non empty
- * hostname and no embedded credentials. Everything else returns null.
- */
-export function sanitizeTrackingUrl(
-  value: string | null | undefined,
-): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    return null;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      parsed.protocol !== "https:" ||
-      parsed.hostname.length === 0 ||
-      parsed.username.length > 0 ||
-      parsed.password.length > 0
-    ) {
-      return null;
-    }
-    return trimmed;
-  } catch {
-    return null;
-  }
-}
-
-/** Checks whether an order status is part of the six stage fulfillment flow. */
-export function isFulfillmentStatus(
-  status: OrderStatus,
-): status is FulfillmentStage {
-  return (FULFILLMENT_STAGES as readonly OrderStatus[]).includes(status);
-}
-
-/**
  * Projects the six stage fulfillment stepper for an order. The current stage
  * is `orderStatus`, earlier stages are completed even when skipped, and later
  * stages are upcoming. Each stage shows the earliest recorded event time for
- * that status or null when it was skipped.
+ * that status, as a Date, or null when it was skipped.
  */
+function toValidDate(value: Date | string): Date {
+  const date = value instanceof Date ? value : new Date(value);
+  return new Date(date.getTime());
+}
+
 export function projectFulfillmentStepper(input: {
   orderStatus: OrderStatus;
   events: readonly { status: OrderStatus; createdAt: Date | string }[];
 }): FulfillmentStep[] {
-  const currentIndex = isFulfillmentStatus(input.orderStatus)
-    ? FULFILLMENT_STAGES.indexOf(input.orderStatus)
-    : -1;
-
-  return FULFILLMENT_STAGES.map((status, index) => {
-    let earliest: Date | null = null;
-    for (const event of input.events) {
-      if (event.status !== status) {
-        continue;
-      }
-      const createdAt =
-        event.createdAt instanceof Date
-          ? event.createdAt
-          : new Date(event.createdAt);
-      if (Number.isNaN(createdAt.getTime())) {
-        continue;
-      }
-      if (earliest === null || createdAt.getTime() < earliest.getTime()) {
-        earliest = createdAt;
-      }
-    }
-
-    const state: FulfillmentStepState =
-      currentIndex === -1
-        ? "upcoming"
-        : index < currentIndex
-          ? "completed"
-          : index === currentIndex
-            ? "current"
-            : "upcoming";
-
-    return { status, state, recordedAt: earliest };
+  const steps = projectFulfillmentStepsShared({
+    orderStatus: input.orderStatus,
+    events: input.events.map((event) => ({
+      status: event.status,
+      createdAt: toValidDate(event.createdAt),
+    })),
   });
+  return steps.map((step) => ({
+    status: step.status,
+    state: step.state,
+    recordedAt:
+      step.recordedAt === null || Number.isNaN(step.recordedAt.getTime())
+        ? null
+        : step.recordedAt,
+  }));
 }

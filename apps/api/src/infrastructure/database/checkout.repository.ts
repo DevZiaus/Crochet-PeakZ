@@ -26,8 +26,10 @@ import {
 } from "../../domain/checkout/index.js";
 import { InsufficientStockRollbackError } from "../../application/checkout/errors.js";
 import { computeEstimatedDeliveryWindow } from "../../domain/orders/index.js";
+import { consoleCheckoutLogger } from "../payments/console-checkout-logger.js";
 import type {
   CheckoutCartContext,
+  CheckoutLogger,
   CheckoutRepository,
   CheckoutUserSnapshot,
   CommitOrderTxResult,
@@ -35,6 +37,7 @@ import type {
   LockedCustomerCartTx,
   LoweredCartItemUpdate,
   OrderRecord,
+  OrderSummaryRecord,
   PaymentRecord,
   RecordPaymentAttemptIfPendingResult,
   ReusePendingOrderResult,
@@ -79,38 +82,57 @@ interface CounterRow {
   lastValue: number;
 }
 
-const ORDER_INCLUDE = {
-  items: {
-    orderBy: [{ id: "asc" as const }],
-    include: {
-      product: {
-        select: {
-          slug: true,
-          isActive: true,
-          deletedAt: true,
-          leadTimeDays: true,
-          images: {
-            orderBy: [
-              { isPrimary: "desc" as const },
-              { displayOrder: "asc" as const },
-              { id: "asc" as const },
-            ],
-            take: 1,
-            select: { imageUrl: true },
-          },
+const ORDER_ITEMS_INCLUDE = {
+  orderBy: [{ id: "asc" as const }],
+  include: {
+    product: {
+      select: {
+        slug: true,
+        isActive: true,
+        deletedAt: true,
+        leadTimeDays: true,
+        images: {
+          orderBy: [
+            { isPrimary: "desc" as const },
+            { displayOrder: "asc" as const },
+            { id: "asc" as const },
+          ],
+          take: 1,
+          select: { imageUrl: true },
         },
       },
     },
   },
-  payments: {
-    orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
-  },
-  statusEvents: {
-    orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
-  },
+};
+
+const ORDER_PAYMENTS_INCLUDE = {
+  orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
+};
+
+const ORDER_STATUS_EVENTS_INCLUDE = {
+  orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
+};
+
+/**
+ * Checkout transitions and status polling do not read the status event
+ * history, so the default order include leaves it out. Detail reads opt in
+ * with `ORDER_INCLUDE_WITH_EVENTS`.
+ */
+const ORDER_INCLUDE = {
+  items: ORDER_ITEMS_INCLUDE,
+  payments: ORDER_PAYMENTS_INCLUDE,
+};
+
+const ORDER_INCLUDE_WITH_EVENTS = {
+  ...ORDER_INCLUDE,
+  statusEvents: ORDER_STATUS_EVENTS_INCLUDE,
 };
 
 type PrismaOrderWithRelations = Prisma.OrderGetPayload<{
+  include: typeof ORDER_INCLUDE_WITH_EVENTS;
+}>;
+
+type PrismaOrderWithoutEvents = Prisma.OrderGetPayload<{
   include: typeof ORDER_INCLUDE;
 }>;
 
@@ -136,7 +158,9 @@ function mapPayment(
   };
 }
 
-function mapOrder(row: PrismaOrderWithRelations): OrderRecord {
+function mapOrder(
+  row: PrismaOrderWithoutEvents | PrismaOrderWithRelations,
+): OrderRecord {
   return {
     id: row.id,
     orderNumber: row.orderNumber,
@@ -187,12 +211,15 @@ function mapOrder(row: PrismaOrderWithRelations): OrderRecord {
       },
     })),
     payments: row.payments.map(mapPayment),
-    statusEvents: row.statusEvents.map((event) => ({
-      id: event.id,
-      status: event.status,
-      note: event.note,
-      createdAt: event.createdAt,
-    })),
+    statusEvents:
+      "statusEvents" in row
+        ? row.statusEvents.map((event) => ({
+            id: event.id,
+            status: event.status,
+            note: event.note,
+            createdAt: event.createdAt,
+          }))
+        : [],
   };
 }
 
@@ -380,7 +407,13 @@ async function deletePurchasedCartItemsUnlocked(
  * order counters, and single row locked order transitions.
  */
 export class PrismaCheckoutRepository implements CheckoutRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly logger: Pick<
+      CheckoutLogger,
+      "warn"
+    > = consoleCheckoutLogger,
+  ) {}
 
   async findCustomerProfile(
     userId: string,
@@ -534,7 +567,7 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
   async findOrderByNumber(orderNumber: string): Promise<OrderRecord | null> {
     const row = await this.prisma.order.findUnique({
       where: { orderNumber },
-      include: ORDER_INCLUDE,
+      include: ORDER_INCLUDE_WITH_EVENTS,
     });
     return row ? mapOrder(row) : null;
   }
@@ -547,10 +580,28 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
     return row ? mapOrder(row) : null;
   }
 
+  async findOrderByIdWithEvents(orderId: string): Promise<OrderRecord | null> {
+    const row = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: ORDER_INCLUDE_WITH_EVENTS,
+    });
+    return row ? mapOrder(row) : null;
+  }
+
+  async findOrderByNumberWithoutEvents(
+    orderNumber: string,
+  ): Promise<OrderRecord | null> {
+    const row = await this.prisma.order.findUnique({
+      where: { orderNumber },
+      include: ORDER_INCLUDE,
+    });
+    return row ? mapOrder(row) : null;
+  }
+
   async listRecentOrdersByUser(
     userId: string,
     limit: number,
-  ): Promise<OrderRecord[]> {
+  ): Promise<OrderSummaryRecord[]> {
     const rows = await this.prisma.order.findMany({
       where: {
         userId,
@@ -558,9 +609,31 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit,
-      include: ORDER_INCLUDE,
+      select: {
+        orderNumber: true,
+        orderStatus: true,
+        paymentStatus: true,
+        currency: true,
+        totalAmount: true,
+        createdAt: true,
+        estimatedDeliveryMin: true,
+        estimatedDeliveryMax: true,
+        items: {
+          select: { quantity: true },
+        },
+      },
     });
-    return rows.map(mapOrder);
+    return rows.map((row) => ({
+      orderNumber: row.orderNumber,
+      orderStatus: row.orderStatus,
+      paymentStatus: row.paymentStatus,
+      currency: row.currency,
+      totalAmount: row.totalAmount.toNumber(),
+      itemCount: row.items.reduce((sum, item) => sum + item.quantity, 0),
+      createdAt: row.createdAt,
+      estimatedDeliveryMin: row.estimatedDeliveryMin,
+      estimatedDeliveryMax: row.estimatedDeliveryMax,
+    }));
   }
 
   async findOrderByProviderReferenceOrId(
@@ -1706,9 +1779,10 @@ export class PrismaCheckoutRepository implements CheckoutRepository {
               })),
               shippingPolicy: shippingPolicy?.value,
               onPolicyFallback: () => {
-                console.warn(
-                  "[checkout] Invalid shipping_policy setting; using default delivery window policy.",
-                );
+                this.logger.warn("checkout.shipping_policy_invalid", {
+                  orderNumber: locked.orderNumber,
+                  fallback: "default_delivery_policy",
+                });
               },
             });
 

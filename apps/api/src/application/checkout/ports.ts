@@ -188,6 +188,19 @@ export interface OrderStatusEventRecord {
   createdAt: Date;
 }
 
+/** Lean Order projection consumed by the recent orders summary list. */
+export interface OrderSummaryRecord {
+  orderNumber: string;
+  orderStatus: OrderStatus;
+  paymentStatus: PaymentStatus;
+  currency: CurrencyCode;
+  totalAmount: number;
+  itemCount: number;
+  createdAt: Date;
+  estimatedDeliveryMin: Date | null;
+  estimatedDeliveryMax: Date | null;
+}
+
 /** Persisted Order projection with its items, events, and payment attempts. */
 export interface OrderRecord {
   id: string;
@@ -352,14 +365,31 @@ export interface CheckoutRepository {
   /** Finds a customer's current `PENDING_PAYMENT` order, if any. */
   findPendingOrderByUserId(userId: string): Promise<OrderRecord | null>;
 
-  /** Finds an order by order number (for owner-checked reads). */
+  /**
+   * Finds an order by order number with its full status event history (for
+   * owner-checked tracking detail reads).
+   */
   findOrderByNumber(orderNumber: string): Promise<OrderRecord | null>;
 
-  /** Finds an order by ID. */
+  /**
+   * Finds an order by order number without loading status events. Used by the
+   * frequently polled checkout status read and reconciliation reloads.
+   */
+  findOrderByNumberWithoutEvents(
+    orderNumber: string,
+  ): Promise<OrderRecord | null>;
+
+  /** Finds an order by ID without loading status events. */
   findOrderById(orderId: string): Promise<OrderRecord | null>;
 
-  /** Lists a user's latest non-REPLACED orders ordered newest first. */
-  listRecentOrdersByUser(userId: string, limit: number): Promise<OrderRecord[]>;
+  /** Finds an order by ID with its full status event history. */
+  findOrderByIdWithEvents(orderId: string): Promise<OrderRecord | null>;
+
+  /** Lists lean summary rows for a user's latest non-REPLACED orders, newest first. */
+  listRecentOrdersByUser(
+    userId: string,
+    limit: number,
+  ): Promise<OrderSummaryRecord[]>;
 
   /** Finds an order by a `Payment.providerReference`, falling back to `orderId`. */
   findOrderByProviderReferenceOrId(

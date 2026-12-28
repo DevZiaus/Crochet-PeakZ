@@ -34,6 +34,11 @@ export async function getOrderDetail(
     throw orderNotFoundError();
   }
 
-  const order = await reconcileOrderForRead(deps, found);
-  return toOrderDetailDto(order, viewer.userId, deps.imageUrls);
+  const reconciled = await reconcileOrderForRead(deps, found);
+  const withEvents =
+    reconciled.statusEvents.length > 0
+      ? reconciled
+      : ((await deps.checkout.findOrderByIdWithEvents(reconciled.id)) ??
+        reconciled);
+  return toOrderDetailDto(withEvents, viewer.userId, deps.imageUrls);
 }

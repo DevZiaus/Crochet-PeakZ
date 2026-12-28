@@ -9,7 +9,11 @@ import {
 import { isVisibleProduct } from "../../domain/catalog/rules.js";
 import type { ImageUrlResolver } from "../../domain/ports/image-url-resolver.js";
 import { sanitizeTrackingUrl } from "../../domain/orders/index.js";
-import type { OrderItemRecord, OrderRecord } from "../checkout/ports.js";
+import type {
+  OrderItemRecord,
+  OrderRecord,
+  OrderSummaryRecord,
+} from "../checkout/ports.js";
 
 /** Serializes a stored calendar date as YYYY-MM-DD without timezone shifts. */
 export function toIsoDateOnly(date: Date | null): string | null {
@@ -151,15 +155,15 @@ export function toOrderDetailDto(
   };
 }
 
-/** Maps an order to the recent orders summary DTO. */
-export function toOrderSummaryDto(order: OrderRecord): OrderSummaryDto {
+/** Maps a lean order summary row to the recent orders summary DTO. */
+export function toOrderSummaryDto(order: OrderSummaryRecord): OrderSummaryDto {
   return {
     orderNumber: order.orderNumber,
     orderStatus: order.orderStatus,
     paymentStatus: order.paymentStatus,
     currency: order.currency,
     total: order.totalAmount,
-    itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
+    itemCount: order.itemCount,
     createdAt: order.createdAt.toISOString(),
     estimatedDeliveryMin: toIsoDateOnly(order.estimatedDeliveryMin),
     estimatedDeliveryMax: toIsoDateOnly(order.estimatedDeliveryMax),

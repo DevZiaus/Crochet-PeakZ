@@ -234,7 +234,10 @@ function makeDeps(overrides: StubCheckoutOverrides = {}): {
     findPendingOrderByUserId: () =>
       Promise.resolve(overrides.activePendingOrder ?? null),
     findOrderByNumber: () => Promise.resolve(null),
+    findOrderByNumberWithoutEvents: () => Promise.resolve(null),
     findOrderById: () => Promise.resolve(overrides.activePendingOrder ?? null),
+    findOrderByIdWithEvents: () =>
+      Promise.resolve(overrides.activePendingOrder ?? null),
     listRecentOrdersByUser: () => Promise.resolve([]),
     findOrderByProviderReferenceOrId: () => Promise.resolve(null),
     findOrderByRefundIdOrProviderReference: () => Promise.resolve(null),

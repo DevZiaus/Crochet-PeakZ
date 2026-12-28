@@ -8,7 +8,6 @@ import { formatPrice } from "@/components/price-display";
 import { PaymentStatusBadge } from "@/components/orders/order-status-badge";
 import {
   formatOrderDate,
-  formatOrderDeliveryWindow,
   formatOrderTimestamp,
   shouldShowEstimatedDelivery,
   type OrderReceiptData,
@@ -41,12 +40,15 @@ function formatAddressLines(address: OrderAddress): string[] {
  * for digital only, pending, cancelled, and refunded orders.
  */
 export function OrderReceipt({ order, className }: OrderReceiptProps) {
-  const deliveryWindow = shouldShowEstimatedDelivery(order)
-    ? formatOrderDeliveryWindow(
-        order.estimatedDeliveryMin,
-        order.estimatedDeliveryMax,
-      )
-    : null;
+  const showDelivery = shouldShowEstimatedDelivery(order);
+  const deliveryMinLabel = showDelivery
+    ? formatOrderDate(order.estimatedDeliveryMin)
+    : "";
+  const deliveryMaxLabel = showDelivery
+    ? formatOrderDate(order.estimatedDeliveryMax)
+    : "";
+  const showDeliveryWindow =
+    deliveryMinLabel.length > 0 && deliveryMaxLabel.length > 0;
   const shippingAddress =
     !order.digitalOnly && order.shippingAddress ? order.shippingAddress : null;
   const addressLines = shippingAddress
@@ -92,7 +94,7 @@ export function OrderReceipt({ order, className }: OrderReceiptProps) {
           </dl>
         </section>
 
-        {deliveryWindow ? (
+        {showDeliveryWindow ? (
           <section
             className="rounded-lg border border-border bg-surface p-4"
             aria-labelledby="order-delivery-heading"
@@ -104,23 +106,17 @@ export function OrderReceipt({ order, className }: OrderReceiptProps) {
               Estimated delivery
             </h2>
             <p className="mt-3 text-sm font-medium text-foreground">
-              {order.estimatedDeliveryMin && order.estimatedDeliveryMax ? (
+              <time dateTime={order.estimatedDeliveryMin ?? undefined}>
+                {deliveryMinLabel}
+              </time>
+              {deliveryMinLabel !== deliveryMaxLabel ? (
                 <>
-                  <time dateTime={order.estimatedDeliveryMin}>
-                    {formatOrderDate(order.estimatedDeliveryMin)}
+                  {" to "}
+                  <time dateTime={order.estimatedDeliveryMax ?? undefined}>
+                    {deliveryMaxLabel}
                   </time>
-                  {order.estimatedDeliveryMin !== order.estimatedDeliveryMax ? (
-                    <>
-                      {" to "}
-                      <time dateTime={order.estimatedDeliveryMax}>
-                        {formatOrderDate(order.estimatedDeliveryMax)}
-                      </time>
-                    </>
-                  ) : null}
                 </>
-              ) : (
-                deliveryWindow
-              )}
+              ) : null}
             </p>
           </section>
         ) : null}
@@ -236,7 +232,7 @@ export function OrderReceipt({ order, className }: OrderReceiptProps) {
             <div className="flex items-baseline justify-between gap-4">
               <dt className="text-muted-foreground">Discount</dt>
               <dd className="font-medium tabular-nums text-foreground">
-                {formatPrice(order.discount, order.currency)}
+                {`−${formatPrice(order.discount, order.currency)}`}
               </dd>
             </div>
           ) : null}

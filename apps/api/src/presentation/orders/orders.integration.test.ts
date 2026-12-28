@@ -20,9 +20,13 @@ import type {
 } from "@crochet-peakz/shared";
 import { createApp } from "../../app.js";
 import type { ApiEnv } from "../../config/env.js";
-import type { CheckoutLogger } from "../../application/checkout/ports.js";
+import type {
+  CheckoutLogger,
+  PaymentIntentSnapshot,
+} from "../../application/checkout/ports.js";
 import { JwtTokenService } from "../../infrastructure/auth/jwt-token-service.js";
 import { PrismaCheckoutRepository } from "../../infrastructure/database/checkout.repository.js";
+import type { Prisma } from "../../generated/prisma/client.js";
 import {
   createDatabase,
   type Database,
@@ -94,6 +98,19 @@ describeWithDatabase("Orders API + PostgreSQL integration", () => {
     return value;
   }
 
+  async function nextUnusedOrderNumber(): Promise<string> {
+    for (;;) {
+      const candidate = nextOrderNumber();
+      const existing = await database.client.order.findUnique({
+        where: { orderNumber: candidate },
+        select: { id: true },
+      });
+      if (!existing) {
+        return candidate;
+      }
+    }
+  }
+
   function authHeaders(
     accessToken: string,
     ip = nextIp(),
@@ -162,6 +179,49 @@ describeWithDatabase("Orders API + PostgreSQL integration", () => {
     return { id: product.id, slug };
   }
 
+  /** Extracts the backfill statements from the 0010 migration SQL. */
+  async function readMigrationBackfillStatements(): Promise<{
+    events: string;
+    productSlugs: string;
+    imageKeys: string;
+    deliveryWindows: string;
+  }> {
+    const migrationSql = await readFile(
+      path.resolve(
+        process.cwd(),
+        "prisma/migrations/20261227120000_order_confirmation_and_tracking/migration.sql",
+      ),
+      "utf8",
+    );
+    const statementAfter = (marker: string, endMarker: string): string => {
+      const start = migrationSql.indexOf(marker);
+      const end = migrationSql.indexOf(endMarker, start + marker.length);
+      if (start === -1 || end === -1) {
+        throw new Error(`Could not find migration section: ${marker}`);
+      }
+      return migrationSql.slice(start, end);
+    };
+    return {
+      events: statementAfter(
+        "WITH orders_missing_events AS (",
+        "-- Backfill historical line item snapshots.",
+      ),
+      productSlugs: statementAfter(
+        "-- Backfill historical line item snapshots.",
+        'UPDATE "order_items" oi\nSET "image_key"',
+      ),
+      imageKeys: statementAfter(
+        'UPDATE "order_items" oi\nSET "image_key"',
+        "-- Backfill delivery windows for already confirmed physical orders.",
+      ),
+      deliveryWindows: migrationSql.slice(
+        migrationSql.indexOf(
+          "-- Backfill delivery windows for already confirmed physical orders.",
+        ),
+      ),
+    };
+  }
+
   async function seedOrder(input: {
     userId: string;
     orderNumber?: string;
@@ -218,7 +278,7 @@ describeWithDatabase("Orders API + PostgreSQL integration", () => {
     const order = await database.client.order.create({
       data: {
         ...(input.id ? { id: input.id } : {}),
-        orderNumber: input.orderNumber ?? nextOrderNumber(),
+        orderNumber: input.orderNumber ?? (await nextUnusedOrderNumber()),
         userId: input.userId,
         currency: "BDT",
         subtotalAmount: unitPrice * quantity,
@@ -422,7 +482,7 @@ describeWithDatabase("Orders API + PostgreSQL integration", () => {
         userId: buyerA.user.id,
         productId: product.id,
         createdAt,
-        quantity: index === 0 ? 3 : 1,
+        quantity: index === 1 ? 3 : 1,
         orderStatus: "CONFIRMED",
         paidAt: createdAt,
       });
@@ -469,12 +529,21 @@ describeWithDatabase("Orders API + PostgreSQL integration", () => {
       body.orders.some((order) => order.orderNumber === seeded[0]?.orderNumber),
     ).toBe(false);
     const oldestReturned = body.orders.at(-1);
-    expect(oldestReturned?.orderNumber).toBe(seeded[1]?.orderNumber);
-    // Oldest seeded order had quantity 3 and all others quantity 1.
-    const quantityThree = body.orders.find(
+    expect(oldestReturned).toMatchObject({
+      orderNumber: seeded[1]?.orderNumber,
+      orderStatus: "CONFIRMED",
+      paymentStatus: "PAID",
+      currency: "BDT",
+      total: 3 * 1800 + 170,
+      itemCount: 3,
+      createdAt: seeded[1]?.createdAt.toISOString(),
+      estimatedDeliveryMin: "2026-12-09",
+      estimatedDeliveryMax: "2026-12-11",
+    });
+    const quantityThreeExcluded = body.orders.find(
       (order) => order.orderNumber === seeded[0]?.orderNumber,
     );
-    expect(quantityThree).toBeUndefined();
+    expect(quantityThreeExcluded).toBeUndefined();
 
     // Admin list returns only the admin's own orders (empty here).
     const adminRes = await fetch(`${baseUrl}/api/orders`, {
@@ -970,5 +1039,744 @@ describeWithDatabase("Orders API + PostgreSQL integration", () => {
     );
     expect(migrationSql).toContain('"estimated_delivery_min"');
     expect(migrationSql).toContain('"estimated_delivery_max"');
+  });
+
+  it("replays migration 0010 backfill statements against pre-migration shaped orders (AC-11)", async () => {
+    const statements = await readMigrationBackfillStatements();
+    const owner = await createTestUser();
+    const product = await createTestProduct({ leadTimeDays: 4 });
+    const noLeadProduct = await createTestProduct({ leadTimeDays: 0 });
+
+    const insertPreMigrationOrder = async (input: {
+      orderNumber?: string;
+      orderStatus:
+        | "PENDING_PAYMENT"
+        | "CONFIRMED"
+        | "PROCESSING"
+        | "CANCELLED"
+        | "REFUNDED";
+      paymentStatus?: "UNPAID" | "PAID" | "FAILED" | "REFUNDED";
+      cancelReason?:
+        "EXPIRED" | "PAYMENT_FAILED" | "PAYMENT_MISMATCH" | "REPLACED" | null;
+      createdAt: Date;
+      updatedAt?: Date;
+      paidAt?: Date | null;
+      cancelledAt?: Date | null;
+      digitalOnly?: boolean;
+      shippingAddress?: Record<string, string> | null;
+      productId?: string;
+    }): Promise<string> => {
+      const orderId = `migration-${randomUUID()}`;
+      const orderNumber = input.orderNumber ?? (await nextUnusedOrderNumber());
+      const address =
+        input.shippingAddress === undefined
+          ? input.digitalOnly
+            ? null
+            : BD_ADDRESS
+          : input.shippingAddress;
+      const updatedAt = input.updatedAt ?? input.createdAt;
+      await database.client.$executeRaw`
+        INSERT INTO "orders" (
+          "id", "order_number", "user_id", "currency",
+          "subtotal_amount", "shipping_amount", "discount_amount", "total_amount",
+          "order_status", "payment_status", "payment_gateway",
+          "shipping_address", "digital_only", "created_at", "updated_at",
+          "paid_at", "cancelled_at", "cancel_reason"
+        )
+        VALUES (
+          ${orderId}, ${orderNumber}, ${owner.user.id}, 'BDT'::currency_code,
+          1800, 170, 0, 1970,
+          ${input.orderStatus}::order_status, ${input.paymentStatus ?? "UNPAID"}::payment_status, 'STRIPE'::payment_gateway,
+          ${address === null ? null : JSON.stringify(address)}::jsonb, ${input.digitalOnly ?? false},
+          ${input.createdAt}, ${updatedAt}, ${input.paidAt ?? null}, ${input.cancelledAt ?? null},
+          ${input.cancelReason ?? null}::"order_cancel_reason"
+        )
+      `;
+      await database.client.$executeRaw`
+        INSERT INTO "order_items" (
+          "id", "order_id", "product_id", "product_title",
+          "unit_price", "quantity", "total_price", "is_digital"
+        )
+        VALUES (
+          ${`migration-item-${randomUUID()}`}, ${orderId}, ${input.productId ?? product.id},
+          'Order Test Bear', 1800, 1, 1800, ${input.digitalOnly ?? false}
+        )
+      `;
+      await database.client.$executeRaw`
+        UPDATE "order_items"
+        SET "product_slug" = NULL, "image_key" = NULL
+        WHERE "order_id" = ${orderId}
+      `;
+      return orderId;
+    };
+
+    const originalPolicy = await database.client.storeSettings.findUnique({
+      where: { key: "shipping_policy" },
+    });
+    const createdOrderIds: string[] = [];
+    const createdAt = new Date("2026-12-01T10:00:00.000Z");
+    const cancelledAt = new Date("2026-12-01T10:30:00.000Z");
+
+    try {
+      // Valid policy: processing 2, domestic 3-5, international 10-14.
+      // Product lead time is 4, so prep = max(2, 4) = 4.
+      await database.client.storeSettings.upsert({
+        where: { key: "shipping_policy" },
+        create: {
+          key: "shipping_policy",
+          value: {
+            processingDays: 2,
+            domesticDeliveryDays: "3-5",
+            internationalDeliveryDays: "10-14",
+          },
+        },
+        update: {
+          value: {
+            processingDays: 2,
+            domesticDeliveryDays: "3-5",
+            internationalDeliveryDays: "10-14",
+          },
+        },
+      });
+
+      const confirmedId = await insertPreMigrationOrder({
+        orderStatus: "CONFIRMED",
+        paymentStatus: "PAID",
+        createdAt,
+        paidAt: createdAt,
+      });
+      const overseasId = await insertPreMigrationOrder({
+        orderStatus: "CONFIRMED",
+        paymentStatus: "PAID",
+        createdAt,
+        paidAt: createdAt,
+        shippingAddress: {
+          ...BD_ADDRESS,
+          countryCode: "CA",
+          countryName: "Canada",
+        },
+      });
+      const leadZeroId = await insertPreMigrationOrder({
+        orderStatus: "CONFIRMED",
+        paymentStatus: "PAID",
+        createdAt,
+        paidAt: createdAt,
+        productId: noLeadProduct.id,
+      });
+      const digitalId = await insertPreMigrationOrder({
+        orderStatus: "CONFIRMED",
+        paymentStatus: "PAID",
+        createdAt,
+        paidAt: createdAt,
+        digitalOnly: true,
+        shippingAddress: null,
+      });
+      const pendingId = await insertPreMigrationOrder({
+        orderStatus: "PENDING_PAYMENT",
+        createdAt,
+        paidAt: null,
+      });
+      const expiredId = await insertPreMigrationOrder({
+        orderStatus: "CANCELLED",
+        cancelReason: "EXPIRED",
+        createdAt,
+        paidAt: null,
+        cancelledAt,
+      });
+      const failedId = await insertPreMigrationOrder({
+        orderStatus: "CANCELLED",
+        cancelReason: "PAYMENT_FAILED",
+        createdAt,
+        paidAt: null,
+        cancelledAt,
+      });
+      const mismatchId = await insertPreMigrationOrder({
+        orderStatus: "CANCELLED",
+        cancelReason: "PAYMENT_MISMATCH",
+        createdAt,
+        paidAt: null,
+        cancelledAt,
+      });
+      const replacedId = await insertPreMigrationOrder({
+        orderStatus: "CANCELLED",
+        cancelReason: "REPLACED",
+        createdAt,
+        paidAt: null,
+        cancelledAt,
+      });
+      const refundedId = await insertPreMigrationOrder({
+        orderStatus: "REFUNDED",
+        paymentStatus: "REFUNDED",
+        createdAt,
+        paidAt: createdAt,
+      });
+      const alreadyWindowedId = await insertPreMigrationOrder({
+        orderStatus: "CONFIRMED",
+        paymentStatus: "PAID",
+        createdAt,
+        paidAt: createdAt,
+      });
+      createdOrderIds.push(
+        confirmedId,
+        overseasId,
+        leadZeroId,
+        digitalId,
+        pendingId,
+        expiredId,
+        failedId,
+        mismatchId,
+        replacedId,
+        refundedId,
+        alreadyWindowedId,
+      );
+      await database.client.$executeRaw`
+        UPDATE "orders"
+        SET "estimated_delivery_min" = DATE '2026-12-20',
+            "estimated_delivery_max" = DATE '2026-12-22'
+        WHERE "id" = ${alreadyWindowedId}
+      `;
+
+      // Replay the exact backfill statements from the migration file, then
+      // roll back so the test leaves no migrated data behind.
+      let replayError: unknown = null;
+      let snapshot:
+        | {
+            events: Array<{
+              orderId: string;
+              status: string;
+              note: string | null;
+              createdAt: Date;
+            }>;
+            items: Array<{
+              productSlug: string | null;
+              imageKey: string | null;
+            }>;
+            windows: Array<{
+              id: string;
+              min: Date | null;
+              max: Date | null;
+            }>;
+          }
+        | undefined;
+      try {
+        await database.client.$transaction(
+          async (tx) => {
+            await tx.$executeRawUnsafe(statements.events);
+            await tx.$executeRawUnsafe(statements.productSlugs);
+            await tx.$executeRawUnsafe(statements.imageKeys);
+            await tx.$executeRawUnsafe(statements.deliveryWindows);
+            snapshot = {
+              events: await tx.$queryRaw`
+                SELECT "order_id" AS "orderId", "status"::text AS "status", "note", "created_at" AS "createdAt"
+                FROM "order_status_events"
+                WHERE "order_id" = ANY(${createdOrderIds}::text[])
+                ORDER BY "order_id", "created_at", "status"
+              `,
+              items: await tx.$queryRaw`
+                SELECT "product_slug" AS "productSlug", "image_key" AS "imageKey"
+                FROM "order_items"
+                WHERE "order_id" = ANY(${createdOrderIds}::text[])
+              `,
+              windows: await tx.$queryRaw`
+                SELECT "id", "estimated_delivery_min" AS "min", "estimated_delivery_max" AS "max"
+                FROM "orders"
+                WHERE "id" = ANY(${createdOrderIds}::text[])
+              `,
+            };
+            throw new Error("ROLLBACK_MIGRATION_REPLAY");
+          },
+          { timeout: 30_000 },
+        );
+      } catch (error) {
+        replayError = error;
+      }
+      expect(String(replayError)).toContain("ROLLBACK_MIGRATION_REPLAY");
+      if (!snapshot) {
+        throw new Error("Migration replay snapshot was not captured");
+      }
+
+      const eventsByOrder = new Map<string, typeof snapshot.events>();
+      for (const event of snapshot.events) {
+        eventsByOrder.set(event.orderId, [
+          ...(eventsByOrder.get(event.orderId) ?? []),
+          event,
+        ]);
+      }
+      const statuses = (id: string): string[] =>
+        (eventsByOrder.get(id) ?? []).map((event) => event.status);
+
+      expect(statuses(pendingId)).toEqual(["PENDING_PAYMENT"]);
+      expect(statuses(confirmedId)).toEqual(
+        expect.arrayContaining(["PENDING_PAYMENT", "CONFIRMED"]),
+      );
+      expect(statuses(confirmedId)).toHaveLength(2);
+      expect(
+        (eventsByOrder.get(confirmedId) ?? [])
+          .find((event) => event.status === "CONFIRMED")
+          ?.createdAt.toISOString(),
+      ).toBe(createdAt.toISOString());
+      expect(statuses(expiredId)).toEqual(
+        expect.arrayContaining(["PENDING_PAYMENT", "CANCELLED"]),
+      );
+      expect(
+        (eventsByOrder.get(expiredId) ?? []).find(
+          (event) => event.status === "CANCELLED",
+        )?.note,
+      ).toBe("payment window expired");
+      expect(
+        (eventsByOrder.get(failedId) ?? []).find(
+          (event) => event.status === "CANCELLED",
+        )?.note,
+      ).toBe("payment did not go through");
+      expect(
+        (eventsByOrder.get(mismatchId) ?? []).find(
+          (event) => event.status === "CANCELLED",
+        )?.note,
+      ).toBe("payment verification failed");
+      expect(
+        (eventsByOrder.get(replacedId) ?? []).find(
+          (event) => event.status === "CANCELLED",
+        )?.note,
+      ).toBe("replaced by a newer checkout attempt");
+      expect(statuses(refundedId)).toEqual(
+        expect.arrayContaining(["PENDING_PAYMENT", "CONFIRMED", "REFUNDED"]),
+      );
+      expect(statuses(alreadyWindowedId)).toEqual(
+        expect.arrayContaining(["PENDING_PAYMENT", "CONFIRMED"]),
+      );
+
+      // Every replayed line item gets its product slug and primary image key.
+      expect(snapshot.items).toHaveLength(createdOrderIds.length);
+      for (const item of snapshot.items) {
+        expect(item.productSlug).toBeTruthy();
+        expect(item.imageKey).toBeTruthy();
+      }
+
+      const windowById = new Map(snapshot.windows.map((row) => [row.id, row]));
+      const iso = (value: Date | null): string | null =>
+        value ? value.toISOString().slice(0, 10) : null;
+      // Confirmed domestic: paid 2026-12-01 Dhaka; prep 4; domestic 3-5 -> Dec 8 to Dec 10.
+      expect(iso(windowById.get(confirmedId)?.min ?? null)).toBe("2026-12-08");
+      expect(iso(windowById.get(confirmedId)?.max ?? null)).toBe("2026-12-10");
+      // Overseas uses international 10-14 -> Dec 15 to Dec 19.
+      expect(iso(windowById.get(overseasId)?.min ?? null)).toBe("2026-12-15");
+      expect(iso(windowById.get(overseasId)?.max ?? null)).toBe("2026-12-19");
+      // Lower lead time: prep = max(2, 0) = 2 -> Dec 6 to Dec 8.
+      expect(iso(windowById.get(leadZeroId)?.min ?? null)).toBe("2026-12-06");
+      expect(iso(windowById.get(leadZeroId)?.max ?? null)).toBe("2026-12-08");
+      // Digital only and ineligible statuses keep no delivery window.
+      expect(windowById.get(digitalId)?.min ?? null).toBeNull();
+      expect(windowById.get(pendingId)?.min ?? null).toBeNull();
+      expect(windowById.get(expiredId)?.min ?? null).toBeNull();
+      // Existing windows are never overwritten.
+      expect(iso(windowById.get(alreadyWindowedId)?.min ?? null)).toBe(
+        "2026-12-20",
+      );
+      expect(iso(windowById.get(alreadyWindowedId)?.max ?? null)).toBe(
+        "2026-12-22",
+      );
+
+      // Partially invalid stored policy (string processingDays, bad range):
+      // domain parseDeliveryPolicy falls back to the WHOLE default policy, so
+      // the migration backfill must match that all-or-nothing default:
+      // processing 3, domestic 5-7, international 14-21; product lead time 4
+      // gives prep max(3,4) = 4 -> domestic Dec 10 to Dec 12.
+      await database.client.storeSettings.update({
+        where: { key: "shipping_policy" },
+        data: {
+          value: {
+            processingDays: "10",
+            domesticDeliveryDays: "bad",
+            internationalDeliveryDays: "14-21",
+          },
+        },
+      });
+      const fallbackDomesticId = await insertPreMigrationOrder({
+        orderStatus: "CONFIRMED",
+        paymentStatus: "PAID",
+        createdAt,
+        paidAt: createdAt,
+      });
+      const fallbackOverseasId = await insertPreMigrationOrder({
+        orderStatus: "CONFIRMED",
+        paymentStatus: "PAID",
+        createdAt,
+        paidAt: createdAt,
+        shippingAddress: {
+          ...BD_ADDRESS,
+          countryCode: "CA",
+          countryName: "Canada",
+        },
+      });
+      createdOrderIds.push(fallbackDomesticId, fallbackOverseasId);
+
+      let fallbackSnapshot:
+        | {
+            windows: Array<{ id: string; min: Date | null; max: Date | null }>;
+          }
+        | undefined;
+      let fallbackError: unknown = null;
+      try {
+        await database.client.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(statements.deliveryWindows);
+          fallbackSnapshot = {
+            windows: await tx.$queryRaw`
+              SELECT "id", "estimated_delivery_min" AS "min", "estimated_delivery_max" AS "max"
+              FROM "orders"
+              WHERE "id" = ANY(${createdOrderIds}::text[])
+            `,
+          };
+          throw new Error("ROLLBACK_FALLBACK_REPLAY");
+        });
+      } catch (error) {
+        fallbackError = error;
+      }
+      expect(String(fallbackError)).toContain("ROLLBACK_FALLBACK_REPLAY");
+      if (!fallbackSnapshot) {
+        throw new Error("Fallback replay snapshot was not captured");
+      }
+      const fallbackWindowById = new Map(
+        fallbackSnapshot.windows.map((row) => [row.id, row]),
+      );
+      expect(iso(fallbackWindowById.get(fallbackDomesticId)?.min ?? null)).toBe(
+        "2026-12-10",
+      );
+      expect(iso(fallbackWindowById.get(fallbackDomesticId)?.max ?? null)).toBe(
+        "2026-12-12",
+      );
+      expect(iso(fallbackWindowById.get(fallbackOverseasId)?.min ?? null)).toBe(
+        "2026-12-19",
+      );
+      expect(iso(fallbackWindowById.get(fallbackOverseasId)?.max ?? null)).toBe(
+        "2026-12-26",
+      );
+    } finally {
+      const originalValue = originalPolicy?.value;
+      if (
+        originalValue !== undefined &&
+        originalValue !== null &&
+        typeof originalValue !== "string" &&
+        !Array.isArray(originalValue)
+      ) {
+        await database.client.storeSettings.update({
+          where: { key: "shipping_policy" },
+          data: { value: originalValue as Prisma.InputJsonObject },
+        });
+      }
+      await database.client.order.deleteMany({
+        where: { id: { in: createdOrderIds } },
+      });
+    }
+  });
+
+  it("reconciles pending payment, lazy expiry, remote cancels, and pending late refunds when reading order detail (AC-7, AC-11)", async () => {
+    const owner = await createTestUser();
+    const product = await createTestProduct();
+
+    await database.client.storeSettings.upsert({
+      where: { key: "shipping_policy" },
+      create: {
+        key: "shipping_policy",
+        value: {
+          processingDays: 3,
+          domesticDeliveryDays: "5-7",
+          internationalDeliveryDays: "14-21",
+        },
+      },
+      update: {
+        value: {
+          processingDays: 3,
+          domesticDeliveryDays: "5-7",
+          internationalDeliveryDays: "14-21",
+        },
+      },
+    });
+
+    const createIntent = (order: {
+      id: string;
+      orderNumber: string;
+    }): Promise<PaymentIntentSnapshot> =>
+      fakeGateway.createPaymentIntent({
+        amountMinor: 197000,
+        currency: "BDT",
+        paymentMethodTypes: ["card"],
+        receiptEmail: "owner@example.com",
+        metadata: {
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          userId: owner.user.id,
+        },
+        idempotencyKey: `reconcile-${order.id}`,
+      });
+
+    try {
+      // (a) Pending order with a fresh decline records the failure while keeping PENDING_PAYMENT.
+      const failingOrder = await seedOrder({
+        userId: owner.user.id,
+        productId: product.id,
+        orderStatus: "PENDING_PAYMENT",
+        paymentStatus: "UNPAID",
+        paidAt: null,
+        estimatedDeliveryMin: null,
+        estimatedDeliveryMax: null,
+        statusEvents: [
+          {
+            status: "PENDING_PAYMENT",
+            createdAt: new Date("2026-12-27T09:00:00.000Z"),
+          },
+        ],
+      });
+      await database.client.order.update({
+        where: { id: failingOrder.id },
+        data: { expiresAt: new Date("2026-12-27T10:15:00.000Z") },
+      });
+      const failingIntent = await createIntent(failingOrder);
+      await database.client.payment.create({
+        data: {
+          orderId: failingOrder.id,
+          gateway: "STRIPE",
+          providerReference: failingIntent.id,
+          amount: 1970,
+          currency: "BDT",
+          status: "PENDING",
+          createdAt: currentNow,
+          updatedAt: currentNow,
+        },
+      });
+      fakeGateway.setIntentState(failingIntent.id, {
+        status: "requires_payment_method",
+        lastPaymentError: {
+          code: "card_declined",
+          message: "Your card was declined.",
+          chargeId: "ch_fail_1",
+          fingerprint: "fp_fail_1",
+        },
+      });
+
+      const failedRes = await fetch(
+        `${baseUrl}/api/orders/${failingOrder.orderNumber}`,
+        { headers: authHeaders(owner.accessToken) },
+      );
+      expect(failedRes.status).toBe(200);
+      expect(failedRes.headers.get("cache-control")).toBe("no-store");
+      const failedBody = (await failedRes.json()) as {
+        data: OrderDetailDto;
+      };
+      expect(failedBody.data.orderStatus).toBe("PENDING_PAYMENT");
+      expect(failedBody.data.paymentStatus).toBe("UNPAID");
+      expect(failedBody.data.paidAt).toBeNull();
+      expect(failedBody.data.lastPaymentFailure).toEqual({
+        code: "card_declined",
+        message: "Your card was declined.",
+      });
+      expect(failedBody.data.statusEvents.map((event) => event.status)).toEqual(
+        ["PENDING_PAYMENT"],
+      );
+
+      // (b) A later read finds the PaymentIntent succeeded and confirms the order.
+      fakeGateway.setIntentState(failingIntent.id, {
+        status: "succeeded",
+        amountReceived: 197000,
+        currency: "BDT",
+        lastPaymentError: null,
+      });
+      const confirmedRes = await fetch(
+        `${baseUrl}/api/orders/${failingOrder.orderNumber}`,
+        { headers: authHeaders(owner.accessToken) },
+      );
+      expect(confirmedRes.status).toBe(200);
+      expect(confirmedRes.headers.get("cache-control")).toBe("no-store");
+      const confirmedBody = (await confirmedRes.json()) as {
+        data: OrderDetailDto;
+      };
+      expect(confirmedBody.data.orderStatus).toBe("CONFIRMED");
+      expect(confirmedBody.data.paymentStatus).toBe("PAID");
+      expect(confirmedBody.data.paidAt).toBe("2026-12-27T10:00:00.000Z");
+      // Paid 2026-12-27 in Dhaka + processing 3 + domestic 5-7 -> Jan 4 to Jan 6.
+      expect(confirmedBody.data.estimatedDeliveryMin).toBe("2027-01-04");
+      expect(confirmedBody.data.estimatedDeliveryMax).toBe("2027-01-06");
+      expect(confirmedBody.data.lastPaymentFailure).toBeNull();
+      expect(
+        confirmedBody.data.statusEvents.map((event) => event.status),
+      ).toEqual(["PENDING_PAYMENT", "CONFIRMED"]);
+
+      // (c) Past due pending order with no live payment lazily expires on read.
+      const expiringOrder = await seedOrder({
+        userId: owner.user.id,
+        productId: product.id,
+        orderStatus: "PENDING_PAYMENT",
+        paymentStatus: "UNPAID",
+        paidAt: null,
+        estimatedDeliveryMin: null,
+        estimatedDeliveryMax: null,
+        statusEvents: [
+          {
+            status: "PENDING_PAYMENT",
+            createdAt: new Date("2026-12-27T09:00:00.000Z"),
+          },
+        ],
+      });
+      await database.client.order.update({
+        where: { id: expiringOrder.id },
+        data: { expiresAt: new Date("2026-12-27T09:59:00.000Z") },
+      });
+      const expiredRes = await fetch(
+        `${baseUrl}/api/orders/${expiringOrder.orderNumber}`,
+        { headers: authHeaders(owner.accessToken) },
+      );
+      expect(expiredRes.status).toBe(200);
+      const expiredBody = (await expiredRes.json()) as {
+        data: OrderDetailDto;
+      };
+      expect(expiredBody.data.orderStatus).toBe("CANCELLED");
+      expect(expiredBody.data.paymentStatus).toBe("UNPAID");
+      expect(expiredBody.data.cancelReason).toBe("EXPIRED");
+      expect(expiredBody.data.cancelledAt).toBe("2026-12-27T10:00:00.000Z");
+      expect(expiredBody.data.statusEvents.at(-1)).toMatchObject({
+        status: "CANCELLED",
+        note: "payment window expired",
+      });
+
+      // (d) A remote canceled PaymentIntent cancels the pending order with PAYMENT_FAILED.
+      const canceledOrder = await seedOrder({
+        userId: owner.user.id,
+        productId: product.id,
+        orderStatus: "PENDING_PAYMENT",
+        paymentStatus: "UNPAID",
+        paidAt: null,
+        estimatedDeliveryMin: null,
+        estimatedDeliveryMax: null,
+        statusEvents: [
+          {
+            status: "PENDING_PAYMENT",
+            createdAt: new Date("2026-12-27T09:00:00.000Z"),
+          },
+        ],
+      });
+      await database.client.order.update({
+        where: { id: canceledOrder.id },
+        data: { expiresAt: new Date("2026-12-27T10:15:00.000Z") },
+      });
+      const canceledIntent = await createIntent(canceledOrder);
+      await database.client.payment.create({
+        data: {
+          orderId: canceledOrder.id,
+          gateway: "STRIPE",
+          providerReference: canceledIntent.id,
+          amount: 1970,
+          currency: "BDT",
+          status: "PENDING",
+          createdAt: currentNow,
+          updatedAt: currentNow,
+        },
+      });
+      fakeGateway.setIntentState(canceledIntent.id, { status: "canceled" });
+
+      const canceledRes = await fetch(
+        `${baseUrl}/api/orders/${canceledOrder.orderNumber}`,
+        { headers: authHeaders(owner.accessToken) },
+      );
+      expect(canceledRes.status).toBe(200);
+      const canceledBody = (await canceledRes.json()) as {
+        data: OrderDetailDto;
+      };
+      expect(canceledBody.data.orderStatus).toBe("CANCELLED");
+      expect(canceledBody.data.paymentStatus).toBe("UNPAID");
+      expect(canceledBody.data.cancelReason).toBe("PAYMENT_FAILED");
+      expect(canceledBody.data.statusEvents.at(-1)).toMatchObject({
+        status: "CANCELLED",
+        note: "payment did not go through",
+      });
+      const canceledPayment = await database.client.payment.findFirstOrThrow({
+        where: { providerReference: canceledIntent.id },
+      });
+      expect(canceledPayment.status).toBe("CANCELLED");
+
+      // (e) Cancelled order waiting on a late refund reconciles PENDING -> SUCCEEDED
+      // without changing the order status or appending a REFUNDED status event.
+      const refundOrder = await seedOrder({
+        userId: owner.user.id,
+        productId: product.id,
+        orderStatus: "CANCELLED",
+        paymentStatus: "UNPAID",
+        cancelReason: "REPLACED",
+        paidAt: null,
+        estimatedDeliveryMin: null,
+        estimatedDeliveryMax: null,
+        statusEvents: [
+          {
+            status: "PENDING_PAYMENT",
+            createdAt: new Date("2026-12-27T09:00:00.000Z"),
+          },
+          {
+            status: "CANCELLED",
+            note: "replaced by a newer checkout attempt",
+            createdAt: new Date("2026-12-27T09:05:00.000Z"),
+          },
+        ],
+      });
+      const refundIntent = await createIntent(refundOrder);
+      fakeGateway.setIntentState(refundIntent.id, {
+        status: "succeeded",
+        amountReceived: 197000,
+        currency: "BDT",
+      });
+      fakeGateway.setNextRefundOutcome({ status: "pending" });
+      const refund = await fakeGateway.refundPaymentIntent(
+        refundIntent.id,
+        `refund-${refundOrder.id}`,
+      );
+      await database.client.payment.create({
+        data: {
+          orderId: refundOrder.id,
+          gateway: "STRIPE",
+          providerReference: refundIntent.id,
+          amount: 1970,
+          currency: "BDT",
+          status: "SUCCEEDED",
+          refundId: refund.id,
+          refundStatus: "PENDING",
+          createdAt: currentNow,
+          updatedAt: currentNow,
+        },
+      });
+
+      const pendingRefundRes = await fetch(
+        `${baseUrl}/api/orders/${refundOrder.orderNumber}`,
+        { headers: authHeaders(owner.accessToken) },
+      );
+      expect(pendingRefundRes.status).toBe(200);
+      const pendingRefundBody = (await pendingRefundRes.json()) as {
+        data: OrderDetailDto;
+      };
+      expect(pendingRefundBody.data.orderStatus).toBe("CANCELLED");
+      expect(pendingRefundBody.data.paymentStatus).toBe("UNPAID");
+      expect(pendingRefundBody.data.refundStatus).toBe("PENDING");
+      expect(pendingRefundBody.data.cancelReason).toBe("REPLACED");
+      expect(
+        pendingRefundBody.data.statusEvents.map((event) => event.status),
+      ).toEqual(["PENDING_PAYMENT", "CANCELLED"]);
+
+      fakeGateway.setRefundState(refund.id, { status: "succeeded" });
+      const refundedRes = await fetch(
+        `${baseUrl}/api/orders/${refundOrder.orderNumber}`,
+        { headers: authHeaders(owner.accessToken) },
+      );
+      expect(refundedRes.status).toBe(200);
+      const refundedBody = (await refundedRes.json()) as {
+        data: OrderDetailDto;
+      };
+      expect(refundedBody.data.orderStatus).toBe("CANCELLED");
+      expect(refundedBody.data.paymentStatus).toBe("REFUNDED");
+      expect(refundedBody.data.refundStatus).toBe("SUCCEEDED");
+      expect(refundedBody.data.cancelReason).toBe("REPLACED");
+      expect(
+        refundedBody.data.statusEvents.map((event) => event.status),
+      ).toEqual(["PENDING_PAYMENT", "CANCELLED"]);
+    } finally {
+      await database.client.storeSettings.deleteMany({
+        where: { key: "shipping_policy" },
+      });
+    }
   });
 });

@@ -219,9 +219,9 @@ Confirmation page after successful payment showing order number, items, totals, 
   - [x] Confirmation receipt upgrade: stop polling past `CONFIRMED` on `/checkout/complete`, full receipt with address, payment summary, thumbnails, delivery dates, copyable order number, and tracking link (AC-1, AC-2, AC-10)
   - [x] Order tracking pages and navigation: `/track-order` lookup and recent 10 list, `/orders/[orderNumber]` six stage stepper, `Status updates` log, courier card, status banners, manual refresh, error states, and `AuthMenu` plus `Footer` links (AC-3, AC-4, AC-5, AC-6, AC-7, AC-8, AC-9, AC-10)
   - [x] Full test pass and accessibility checks: unit, PostgreSQL integration, component, and Playwright end to end suites with axe WCAG 2.1 AA checks in light and dark themes (AC-1 through AC-11)
-- [ ] Verify it: `/check verify order confirmation & tracking`
-- [ ] Test it: `/test order confirmation & tracking`
-- [ ] Review it (fresh model): `/check review order confirmation & tracking`
+- [x] Verify it: `/check verify order confirmation & tracking`
+- [x] Test it: `/test order confirmation & tracking`
+- [x] Review it (fresh model): `/check review order confirmation & tracking` (`docs/reviews/2026-12-28-feat-order-confirmation-and-tracking.md`)
 - [ ] Document it: `/document order confirmation & tracking`
 
 ## Slice 2: Full payments

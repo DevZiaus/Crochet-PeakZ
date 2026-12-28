@@ -14,7 +14,7 @@ export async function getCheckoutOrderStatus(
   userId: string,
   orderNumber: string,
 ): Promise<CheckoutOrderStatusDto> {
-  const found = await deps.checkout.findOrderByNumber(orderNumber);
+  const found = await deps.checkout.findOrderByNumberWithoutEvents(orderNumber);
   if (!found || found.userId !== userId) {
     throw orderNotFoundError();
   }

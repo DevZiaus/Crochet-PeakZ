@@ -166,7 +166,10 @@ async function main(): Promise<void> {
     checkoutRouters: CheckoutRouters;
     expirySweep: OrderExpirySweepHandle;
   } {
-    const checkoutRepo = new PrismaCheckoutRepository(database.client);
+    const checkoutRepo = new PrismaCheckoutRepository(
+      database.client,
+      consoleCheckoutLogger,
+    );
     const imageUrls = new R2ImageUrlResolver(env.r2PublicBaseUrl);
     const tokens = new JwtTokenService({
       jwtSecret: env.jwtSecret,

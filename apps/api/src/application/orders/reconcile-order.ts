@@ -29,7 +29,8 @@ export async function reconcileOrderForRead(
     ) {
       try {
         await expireSingleOrder(deps, order.id);
-        order = (await deps.checkout.findOrderById(order.id)) ?? order;
+        order =
+          (await deps.checkout.findOrderByIdWithEvents(order.id)) ?? order;
       } catch (error) {
         deps.logger.warn("checkout.status_lazy_expiry_failed", {
           orderNumber: order.orderNumber,
@@ -58,7 +59,8 @@ export async function reconcileOrderForRead(
             currency: intent.currency,
             source: "reconcile",
           });
-          order = (await deps.checkout.findOrderById(order.id)) ?? order;
+          order =
+            (await deps.checkout.findOrderByIdWithEvents(order.id)) ?? order;
         } else if (
           intent.status === "requires_payment_method" &&
           intent.lastPaymentError
@@ -94,7 +96,8 @@ export async function reconcileOrderForRead(
               paymentIntentId: intent.id,
               failureCode: intent.lastPaymentError.code,
             });
-            order = (await deps.checkout.findOrderById(order.id)) ?? order;
+            order =
+              (await deps.checkout.findOrderByIdWithEvents(order.id)) ?? order;
           }
         } else if (intent.status === "canceled") {
           const reason = resolveCancelReasonForStripeCanceled(
@@ -114,7 +117,8 @@ export async function reconcileOrderForRead(
               paymentIntentId: intent.id,
               reason,
             });
-            order = (await deps.checkout.findOrderById(order.id)) ?? order;
+            order =
+              (await deps.checkout.findOrderByIdWithEvents(order.id)) ?? order;
           }
         }
       } catch (error) {
@@ -163,7 +167,11 @@ export async function reconcileOrderForRead(
             refundFailureReason: "refund_amount_or_currency_mismatch",
             now: deps.clock.now(),
           });
-          order = updated.order;
+          order =
+            updated.order.statusEvents.length > 0
+              ? updated.order
+              : ((await deps.checkout.findOrderByIdWithEvents(order.id)) ??
+                updated.order);
           deps.logger.error("checkout.reconcile_refund_mismatch", {
             orderNumber: order.orderNumber,
             paymentIntentId: pendingRefundPayment.providerReference,
@@ -186,7 +194,11 @@ export async function reconcileOrderForRead(
             refundFailureReason: refund.failureReason,
             now: deps.clock.now(),
           });
-          order = updated.order;
+          order =
+            updated.order.statusEvents.length > 0
+              ? updated.order
+              : ((await deps.checkout.findOrderByIdWithEvents(order.id)) ??
+                updated.order);
           if (refundStatus === "FAILED" || refundStatus === "CANCELED") {
             deps.logger.error("checkout.reconcile_refund_failed", {
               orderNumber: order.orderNumber,

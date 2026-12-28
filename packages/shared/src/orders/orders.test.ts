@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  FULFILLMENT_STAGES,
   ORDER_CANCEL_REASON_LABELS,
   ORDER_CANCEL_REASON_MESSAGES,
   ORDER_REFUND_BANNER_MESSAGES,
   ORDER_STATUS_LABELS,
   PAYMENT_GATEWAY_LABELS,
   PAYMENT_STATUS_LABELS,
+  isFulfillmentStatus,
   normalizeOrderNumber,
   normalizedOrderNumberInputSchema,
   normalizedOrderNumberSchema,
+  projectFulfillmentStepper,
+  sanitizeTrackingUrl,
 } from "./index.js";
 
 describe("order shared labels and schemas", () => {
@@ -86,5 +90,69 @@ describe("order shared labels and schemas", () => {
       normalizedOrderNumberInputSchema.safeParse({ orderNumber: "nope" })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("shared fulfillment rules", () => {
+  it("keeps only trimmed https tracking urls without credentials", () => {
+    expect(sanitizeTrackingUrl("  https://carrier.example/t/1  ")).toBe(
+      "https://carrier.example/t/1",
+    );
+    for (const unsafe of [
+      null,
+      undefined,
+      "",
+      "   ",
+      "http://carrier.example/t/1",
+      "javascript:alert(1)",
+      "https://user:pass@carrier.example/t/1",
+      "https://user@carrier.example/t/1",
+      "https://",
+      "not a url",
+    ]) {
+      expect(sanitizeTrackingUrl(unsafe)).toBeNull();
+    }
+  });
+
+  it("projects the six stage stepper with the caller's timestamp type", () => {
+    const stringSteps = projectFulfillmentStepper({
+      orderStatus: "SHIPPED",
+      events: [
+        { status: "CONFIRMED", createdAt: "2026-12-01T10:00:00.000Z" },
+        { status: "CONFIRMED", createdAt: "2026-12-01T09:00:00.000Z" },
+        { status: "SHIPPED", createdAt: "2026-12-04T10:00:00.000Z" },
+      ],
+    });
+    expect(stringSteps.map((step) => step.status)).toEqual([
+      ...FULFILLMENT_STAGES,
+    ]);
+    expect(stringSteps.map((step) => step.state)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+      "completed",
+      "current",
+      "upcoming",
+    ]);
+    expect(stringSteps[0]?.recordedAt).toBe("2026-12-01T09:00:00.000Z");
+    expect(stringSteps[4]?.recordedAt).toBe("2026-12-04T10:00:00.000Z");
+    expect(stringSteps[1]?.recordedAt).toBeNull();
+
+    const dateSteps = projectFulfillmentStepper({
+      orderStatus: "CANCELLED",
+      events: [
+        {
+          status: "CONFIRMED",
+          createdAt: new Date("2026-12-01T10:00:00.000Z"),
+        },
+        { status: "CONFIRMED", createdAt: new Date("invalid") },
+      ],
+    });
+    expect(dateSteps.every((step) => step.state === "upcoming")).toBe(true);
+    expect(dateSteps[0]?.recordedAt).toEqual(
+      new Date("2026-12-01T10:00:00.000Z"),
+    );
+    expect(isFulfillmentStatus("CONFIRMED")).toBe(true);
+    expect(isFulfillmentStatus("CANCELLED")).toBe(false);
   });
 });

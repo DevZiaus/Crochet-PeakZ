@@ -154,59 +154,55 @@ WITH raw_policy AS (
   WHERE "key" = 'shipping_policy'
   LIMIT 1
 ),
-validated_policy AS (
+policy_fields AS (
   SELECT
-    CASE
-      WHEN "value"->>'processingDays' ~ '^\d+$'
-        AND ("value"->>'processingDays')::INT BETWEEN 0 AND 60
-      THEN ("value"->>'processingDays')::INT
-      ELSE 3
-    END AS processing_days,
-    CASE
-      WHEN "value"->>'domesticDeliveryDays' ~ '^\d+(-\d+)?$'
-        AND split_part("value"->>'domesticDeliveryDays', '-', 1)::INT BETWEEN 0 AND 180
-        AND COALESCE(NULLIF(split_part("value"->>'domesticDeliveryDays', '-', 2), ''), split_part("value"->>'domesticDeliveryDays', '-', 1))::INT BETWEEN 0 AND 180
-        AND split_part("value"->>'domesticDeliveryDays', '-', 1)::INT
-          <= COALESCE(NULLIF(split_part("value"->>'domesticDeliveryDays', '-', 2), ''), split_part("value"->>'domesticDeliveryDays', '-', 1))::INT
-      THEN split_part("value"->>'domesticDeliveryDays', '-', 1)::INT
-      ELSE 5
-    END AS domestic_min,
-    CASE
-      WHEN "value"->>'domesticDeliveryDays' ~ '^\d+(-\d+)?$'
-        AND split_part("value"->>'domesticDeliveryDays', '-', 1)::INT BETWEEN 0 AND 180
-        AND COALESCE(NULLIF(split_part("value"->>'domesticDeliveryDays', '-', 2), ''), split_part("value"->>'domesticDeliveryDays', '-', 1))::INT BETWEEN 0 AND 180
-        AND split_part("value"->>'domesticDeliveryDays', '-', 1)::INT
-          <= COALESCE(NULLIF(split_part("value"->>'domesticDeliveryDays', '-', 2), ''), split_part("value"->>'domesticDeliveryDays', '-', 1))::INT
-      THEN COALESCE(NULLIF(split_part("value"->>'domesticDeliveryDays', '-', 2), ''), split_part("value"->>'domesticDeliveryDays', '-', 1))::INT
-      ELSE 7
-    END AS domestic_max,
-    CASE
-      WHEN "value"->>'internationalDeliveryDays' ~ '^\d+(-\d+)?$'
-        AND split_part("value"->>'internationalDeliveryDays', '-', 1)::INT BETWEEN 0 AND 180
-        AND COALESCE(NULLIF(split_part("value"->>'internationalDeliveryDays', '-', 2), ''), split_part("value"->>'internationalDeliveryDays', '-', 1))::INT BETWEEN 0 AND 180
-        AND split_part("value"->>'internationalDeliveryDays', '-', 1)::INT
-          <= COALESCE(NULLIF(split_part("value"->>'internationalDeliveryDays', '-', 2), ''), split_part("value"->>'internationalDeliveryDays', '-', 1))::INT
-      THEN split_part("value"->>'internationalDeliveryDays', '-', 1)::INT
-      ELSE 14
-    END AS international_min,
-    CASE
-      WHEN "value"->>'internationalDeliveryDays' ~ '^\d+(-\d+)?$'
-        AND split_part("value"->>'internationalDeliveryDays', '-', 1)::INT BETWEEN 0 AND 180
-        AND COALESCE(NULLIF(split_part("value"->>'internationalDeliveryDays', '-', 2), ''), split_part("value"->>'internationalDeliveryDays', '-', 1))::INT BETWEEN 0 AND 180
-        AND split_part("value"->>'internationalDeliveryDays', '-', 1)::INT
-          <= COALESCE(NULLIF(split_part("value"->>'internationalDeliveryDays', '-', 2), ''), split_part("value"->>'internationalDeliveryDays', '-', 1))::INT
-      THEN COALESCE(NULLIF(split_part("value"->>'internationalDeliveryDays', '-', 2), ''), split_part("value"->>'internationalDeliveryDays', '-', 1))::INT
-      ELSE 21
-    END AS international_max
+    "value"->'processingDays' AS processing_value,
+    BTRIM(COALESCE("value"->>'domesticDeliveryDays', '')) AS domestic_value,
+    BTRIM(COALESCE("value"->>'internationalDeliveryDays', '')) AS international_value
   FROM raw_policy
+),
+policy_validity AS (
+  SELECT
+    COALESCE(jsonb_typeof(p.processing_value) = 'number', FALSE) AS processing_is_number,
+    ((p.processing_value #>> '{}') ~ '^\d+$') AS processing_is_integer_digits,
+    CASE
+      WHEN (p.processing_value #>> '{}') ~ '^\d+$' THEN (p.processing_value #>> '{}')::INT
+      ELSE -1
+    END AS processing_days,
+    p.domestic_value ~ '^\d+(-\d+)?$' AS domestic_matches,
+    CASE WHEN p.domestic_value ~ '^\d+(-\d+)?$' THEN split_part(p.domestic_value, '-', 1)::INT ELSE -1 END AS domestic_min,
+    CASE WHEN p.domestic_value ~ '^\d+(-\d+)?$' THEN COALESCE(NULLIF(split_part(p.domestic_value, '-', 2), ''), split_part(p.domestic_value, '-', 1))::INT ELSE -1 END AS domestic_max,
+    p.international_value ~ '^\d+(-\d+)?$' AS international_matches,
+    CASE WHEN p.international_value ~ '^\d+(-\d+)?$' THEN split_part(p.international_value, '-', 1)::INT ELSE -1 END AS international_min,
+    CASE WHEN p.international_value ~ '^\d+(-\d+)?$' THEN COALESCE(NULLIF(split_part(p.international_value, '-', 2), ''), split_part(p.international_value, '-', 1))::INT ELSE -1 END AS international_max
+  FROM policy_fields p
 ),
 effective_policy AS (
   SELECT
-    COALESCE((SELECT processing_days FROM validated_policy), 3) AS processing_days,
-    COALESCE((SELECT domestic_min FROM validated_policy), 5) AS domestic_min,
-    COALESCE((SELECT domestic_max FROM validated_policy), 7) AS domestic_max,
-    COALESCE((SELECT international_min FROM validated_policy), 14) AS international_min,
-    COALESCE((SELECT international_max FROM validated_policy), 21) AS international_max
+    -- Mirror parseDeliveryPolicy in apps/api/src/domain/orders/rules.ts: any
+    -- missing or invalid field falls back to the whole default policy, and
+    -- processingDays must be a JSON number (not a string).
+    CASE WHEN policy_is_valid THEN processing_days ELSE 3 END AS processing_days,
+    CASE WHEN policy_is_valid THEN domestic_min ELSE 5 END AS domestic_min,
+    CASE WHEN policy_is_valid THEN domestic_max ELSE 7 END AS domestic_max,
+    CASE WHEN policy_is_valid THEN international_min ELSE 14 END AS international_min,
+    CASE WHEN policy_is_valid THEN international_max ELSE 21 END AS international_max
+  FROM (
+    SELECT
+      v.*,
+      v.processing_is_number
+        AND v.processing_is_integer_digits
+        AND v.processing_days BETWEEN 0 AND 60
+        AND v.domestic_matches
+        AND v.domestic_min BETWEEN 0 AND 180
+        AND v.domestic_max BETWEEN 0 AND 180
+        AND v.domestic_min <= v.domestic_max
+        AND v.international_matches
+        AND v.international_min BETWEEN 0 AND 180
+        AND v.international_max BETWEEN 0 AND 180
+        AND v.international_min <= v.international_max AS policy_is_valid
+    FROM policy_validity v
+  ) checked
 ),
 eligible_orders AS (
   SELECT

@@ -1,35 +1,25 @@
-import type {
-  CheckoutOrderStatusDto,
-  OrderCancelReason,
-  OrderDetailDto,
-  OrderStatus,
-  OrderStatusEventDto,
-  PaymentRefundStatus,
-  PaymentStatus,
+import {
+  projectFulfillmentStepper as projectFulfillmentStepsShared,
+  sanitizeTrackingUrl,
+  type CheckoutOrderStatusDto,
+  type FulfillmentStep as SharedFulfillmentStep,
+  type OrderCancelReason,
+  type OrderDetailDto,
+  type OrderStatus,
+  type OrderStatusEventDto,
+  type PaymentRefundStatus,
+  type PaymentStatus,
 } from "@crochet-peakz/shared";
 
-/** Six fulfillment stages shown in the order tracking stepper. */
-export const FULFILLMENT_STAGES = [
-  "CONFIRMED",
-  "PROCESSING",
-  "HANDCRAFTING",
-  "READY_TO_SHIP",
-  "SHIPPED",
-  "DELIVERED",
-] as const;
+export {
+  FULFILLMENT_STAGES,
+  isFulfillmentStatus,
+  type FulfillmentStage,
+  type FulfillmentStepState,
+} from "@crochet-peakz/shared";
 
-/** One fulfillment stage in the tracking stepper. */
-export type FulfillmentStage = (typeof FULFILLMENT_STAGES)[number];
-
-/** Step state shown in the tracking stepper. */
-export type FulfillmentStepState = "completed" | "current" | "upcoming";
-
-/** Projected stepper step with the earliest recorded event time. */
-export interface FulfillmentStep {
-  status: FulfillmentStage;
-  state: FulfillmentStepState;
-  recordedAt: string | null;
-}
+/** Projected stepper step with ISO string timestamps. */
+export type FulfillmentStep = SharedFulfillmentStep;
 
 /** Minimal order status fields used by polling and customer status copy. */
 export interface OrderStatusSnapshot {
@@ -49,7 +39,10 @@ export interface OrderDeliveryVisibilityInput {
   estimatedDeliveryMax: string | null;
 }
 
-/** Formatting a stored calendar date in UTC so the calendar day never shifts. */
+/**
+ * Formats a stored calendar date in UTC so the calendar day never shifts
+ * between the server render and the browser.
+ */
 export function formatOrderDate(value: string | null | undefined): string {
   if (!value) {
     return "";
@@ -67,7 +60,11 @@ export function formatOrderDate(value: string | null | undefined): string {
   }).format(date);
 }
 
-/** Formatting a stored timestamp in the visitor's local timezone. */
+/**
+ * Formats a stored timestamp in UTC on the en-US locale. Using a fixed
+ * timezone and locale keeps server rendered HTML and the hydrated browser
+ * output identical, so visitors outside UTC see no hydration mismatch.
+ */
 export function formatOrderTimestamp(value: string | null | undefined): string {
   if (!value) {
     return "";
@@ -76,7 +73,8 @@ export function formatOrderTimestamp(value: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -85,7 +83,10 @@ export function formatOrderTimestamp(value: string | null | undefined): string {
   }).format(date);
 }
 
-/** Formatting a stored timestamp as a local calendar date. */
+/**
+ * Formats a stored timestamp as a UTC calendar date, stable across server and
+ * browser renders (hydrated "Placed" dates do not shift by timezone).
+ */
 export function formatOrderLocalDate(value: string | null | undefined): string {
   if (!value) {
     return "";
@@ -94,11 +95,19 @@ export function formatOrderLocalDate(value: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
     month: "short",
     day: "numeric",
     year: "numeric",
   }).format(date);
+}
+
+/** Returns a trimmed https tracking URL without credentials, or null. */
+export function sanitizeTrackingUrlForDisplay(
+  value: string | null | undefined,
+): string | null {
+  return sanitizeTrackingUrl(value);
 }
 
 /** Formatting the estimated delivery date window, or null when unavailable. */
@@ -273,13 +282,6 @@ export function getOrderStatusAnnouncement(
   }
 }
 
-/** Whether a status is part of the six stage fulfillment flow. */
-export function isFulfillmentStatus(
-  status: OrderStatus,
-): status is FulfillmentStage {
-  return (FULFILLMENT_STAGES as readonly OrderStatus[]).includes(status);
-}
-
 /**
  * Projects the six stage stepper. Earlier stages are completed even when
  * skipped, the current stage carries the active marker, and each stage shows
@@ -289,63 +291,13 @@ export function projectFulfillmentSteps(
   orderStatus: OrderStatus,
   events: readonly Pick<OrderStatusEventDto, "status" | "createdAt">[],
 ): FulfillmentStep[] {
-  const currentIndex = isFulfillmentStatus(orderStatus)
-    ? FULFILLMENT_STAGES.indexOf(orderStatus)
-    : -1;
-
-  return FULFILLMENT_STAGES.map((status, index) => {
-    let recordedAt: string | null = null;
-    let earliestMs = Number.POSITIVE_INFINITY;
-    for (const event of events) {
-      if (event.status !== status) {
-        continue;
-      }
-      const timestamp = new Date(event.createdAt);
-      const time = timestamp.getTime();
-      if (!Number.isNaN(time) && time < earliestMs) {
-        earliestMs = time;
-        recordedAt = event.createdAt;
-      }
-    }
-
-    const state: FulfillmentStepState =
-      currentIndex === -1
-        ? "upcoming"
-        : index < currentIndex
-          ? "completed"
-          : index === currentIndex
-            ? "current"
-            : "upcoming";
-
-    return { status, state, recordedAt };
+  return projectFulfillmentStepsShared({
+    orderStatus,
+    events: events.map((event) => ({
+      status: event.status,
+      createdAt: event.createdAt,
+    })),
   });
-}
-
-/** Returns a trimmed https tracking URL without credentials, or null. */
-export function sanitizeTrackingUrlForDisplay(
-  value: string | null | undefined,
-): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    return null;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      parsed.protocol !== "https:" ||
-      parsed.hostname.length === 0 ||
-      parsed.username.length > 0 ||
-      parsed.password.length > 0
-    ) {
-      return null;
-    }
-    return trimmed;
-  } catch {
-    return null;
-  }
 }
 
 /** Shared order fields rendered by the receipt component. */
