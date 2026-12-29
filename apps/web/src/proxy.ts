@@ -90,6 +90,18 @@ function isCheckoutPath(pathname: string): boolean {
   return pathname === "/checkout" || pathname === "/checkout/complete";
 }
 
+function isOrdersPath(pathname: string): boolean {
+  return (
+    pathname === "/track-order" ||
+    pathname === "/orders" ||
+    pathname.startsWith("/orders/")
+  );
+}
+
+function isNoindexPath(pathname: string): boolean {
+  return NOINDEX_PATHS.has(pathname) || isOrdersPath(pathname);
+}
+
 /**
  * Rejects a caller who may not open a protected route (`/admin` or `/checkout`).
  *
@@ -249,7 +261,11 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   const pathname = request.nextUrl.pathname.replace(/\/+$/, "") || "/";
   let guard: GuardResult = { rejection: null, setCookies: [] };
 
-  if (isAdminPath(pathname) || isCheckoutPath(pathname)) {
+  if (
+    isAdminPath(pathname) ||
+    isCheckoutPath(pathname) ||
+    isOrdersPath(pathname)
+  ) {
     guard = await guardProtectedPath(request, isAdminPath(pathname));
 
     if (guard.rejection) {
@@ -278,7 +294,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     response.headers.append("set-cookie", cookie);
   }
 
-  if (NOINDEX_PATHS.has(pathname)) {
+  if (isNoindexPath(pathname)) {
     response.headers.set("X-Robots-Tag", "noindex, nofollow");
   }
 
@@ -296,6 +312,9 @@ export const config = {
     "/cart",
     "/checkout",
     "/checkout/:path*",
+    "/track-order",
+    "/orders",
+    "/orders/:path*",
     "/admin",
     "/admin/:path*",
   ],

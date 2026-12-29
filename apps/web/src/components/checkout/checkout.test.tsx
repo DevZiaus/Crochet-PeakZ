@@ -104,27 +104,50 @@ function makePayload(
 function makeOrderStatus(
   overrides?: Partial<CheckoutOrderStatusDto>,
 ): CheckoutOrderStatusDto {
+  const paymentStatus = overrides?.paymentStatus ?? "PAID";
+  const paidAt = paymentStatus === "PAID" ? "2026-12-01T10:05:00.000Z" : null;
   return {
     orderNumber: "CP-261201-0001",
     orderStatus: "CONFIRMED",
-    paymentStatus: "PAID",
+    paymentStatus,
+    paymentGateway: "STRIPE",
     currency: "BDT",
     subtotal: 1800,
     shipping: 170,
+    discount: 0,
     total: 1970,
+    shippingAddress: {
+      fullName: "Nadia Rahman",
+      phone: "+8801711000000",
+      streetAddress: "12 Rose Lane",
+      city: "Dhaka",
+      stateDivision: "Dhaka",
+      postalCode: "1205",
+      countryCode: "BD",
+      countryName: "Bangladesh",
+    },
+    notes: null,
+    digitalOnly: false,
     items: [
       {
         productTitle: "Sunflower Amigurumi Bear",
         variantDescription: "Golden Yellow",
         quantity: 1,
-        unitPrice: 1800,
-        totalPrice: 1800,
+        unitPrice: "1800.00",
+        totalPrice: "1800.00",
+        isDigital: false,
+        imageUrl: null,
+        productSlug: "sunflower-amigurumi-bear",
       },
     ],
     lastPaymentFailure: null,
     cancelReason: null,
     refundStatus: null,
     createdAt: "2026-12-01T10:00:00.000Z",
+    paidAt,
+    cancelledAt: null,
+    estimatedDeliveryMin: "2026-12-06",
+    estimatedDeliveryMax: "2026-12-08",
     ...overrides,
   };
 }
@@ -1343,8 +1366,11 @@ describe("OrderCompleteClient component (AC-15)", () => {
               productTitle: "Sunflower Amigurumi Bear",
               variantDescription: "Golden Yellow",
               quantity: 1,
-              unitPrice: 22,
-              totalPrice: 22,
+              unitPrice: "22.00",
+              totalPrice: "22.00",
+              isDigital: false,
+              imageUrl: null,
+              productSlug: "sunflower-amigurumi-bear",
             },
           ],
         })}
@@ -1772,4 +1798,216 @@ describe("OrderCompleteClient component (AC-15)", () => {
       vi.useRealTimers();
     }
   });
+
+  it("renders the full confirmation receipt with copy, payment, delivery, address, notes, items, totals, and tracking link (AC-1, AC-10)", async () => {
+    const originalClipboard = navigator.clipboard;
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      render(
+        <OrderCompleteClient
+          initialOrder={makeOrderStatus({
+            subtotal: 1800,
+            shipping: 170,
+            discount: 25,
+            total: 1945,
+            notes: "Please gift wrap",
+            estimatedDeliveryMin: "2026-12-06",
+            estimatedDeliveryMax: "2026-12-08",
+            items: [
+              {
+                productTitle: "Sunflower Amigurumi Bear",
+                variantDescription: "Golden Yellow",
+                quantity: 2,
+                unitPrice: "900.00",
+                totalPrice: "1800.00",
+                isDigital: false,
+                imageUrl: "https://cdn.example/bear.jpg",
+                productSlug: "sunflower-amigurumi-bear",
+              },
+            ],
+          })}
+        />,
+      );
+
+      expect(
+        screen.getByRole("heading", { name: "Payment received" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Payment summary")).toBeInTheDocument();
+      expect(screen.getByText("Card (Stripe)")).toBeInTheDocument();
+      expect(screen.getByText("Payment status")).toBeInTheDocument();
+      expect(screen.getAllByText("Paid").length).toBeGreaterThan(0);
+      expect(
+        document.querySelector('time[dateTime="2026-12-01T10:05:00.000Z"]'),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Shipping address")).toBeInTheDocument();
+      expect(screen.getByText("Nadia Rahman")).toBeInTheDocument();
+      expect(screen.getByText("12 Rose Lane")).toBeInTheDocument();
+      expect(screen.getByText("Dhaka, Dhaka, 1205")).toBeInTheDocument();
+      expect(screen.getByText("Bangladesh")).toBeInTheDocument();
+      expect(screen.getByText("+8801711000000")).toBeInTheDocument();
+      expect(screen.getByText("Order notes")).toBeInTheDocument();
+      expect(screen.getByText("Please gift wrap")).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: "Sunflower Amigurumi Bear" }),
+      ).toHaveAttribute("href", "/shop/sunflower-amigurumi-bear");
+      expect(screen.getByText("Golden Yellow")).toBeInTheDocument();
+      expect(screen.getByText(/Qty 2 at ৳900 each/)).toBeInTheDocument();
+      expect(screen.getByText("Subtotal")).toBeInTheDocument();
+      expect(screen.getAllByText("৳1,800").length).toBeGreaterThan(0);
+      expect(screen.getByText("Shipping")).toBeInTheDocument();
+      expect(screen.getByText("৳170")).toBeInTheDocument();
+      expect(screen.getByText("Discount")).toBeInTheDocument();
+      expect(screen.getByText("−৳25")).toBeInTheDocument();
+      expect(screen.getByText("Total")).toBeInTheDocument();
+      expect(screen.getByText("৳1,945")).toBeInTheDocument();
+      expect(screen.getByText("Estimated delivery")).toBeInTheDocument();
+      expect(
+        document.querySelector('time[dateTime="2026-12-06"]'),
+      ).toHaveTextContent("Dec 6, 2026");
+      expect(
+        document.querySelector('time[dateTime="2026-12-08"]'),
+      ).toHaveTextContent("Dec 8, 2026");
+      expect(
+        screen.getByRole("link", { name: /Track your order/ }),
+      ).toHaveAttribute("href", "/orders/CP-261201-0001");
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Copy Order number" }),
+      );
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith("CP-261201-0001");
+      });
+      expect(
+        await screen.findByText("Order number copied."),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Copied Order number" }),
+      ).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("hides zero discount, shipping address for digital only orders, and paid time when unpaid (AC-1)", () => {
+    render(
+      <OrderCompleteClient
+        initialOrder={makeOrderStatus({
+          orderStatus: "PENDING_PAYMENT",
+          paymentStatus: "UNPAID",
+          discount: 0,
+          digitalOnly: true,
+          shippingAddress: null,
+          notes: null,
+          items: [
+            {
+              productTitle: "Crochet Pattern PDF",
+              variantDescription: null,
+              quantity: 1,
+              unitPrice: "1800.00",
+              totalPrice: "1800.00",
+              isDigital: true,
+              imageUrl: null,
+              productSlug: null,
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByText("Crochet Pattern PDF")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Crochet Pattern PDF" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Discount")).not.toBeInTheDocument();
+    expect(screen.queryByText("Shipping address")).not.toBeInTheDocument();
+    expect(screen.queryByText("Estimated delivery")).not.toBeInTheDocument();
+    expect(screen.queryByText("Order notes")).not.toBeInTheDocument();
+    expect(screen.queryByText("Paid")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "PROCESSING",
+      "Processing your order",
+      "We are getting your order ready.",
+      "Order CP-261201-0001 is being processed.",
+    ],
+    [
+      "HANDCRAFTING",
+      "Handcrafting your order",
+      "Your pieces are being made by hand.",
+      "Order CP-261201-0001 is being handcrafted.",
+    ],
+    [
+      "READY_TO_SHIP",
+      "Ready to ship",
+      "Your order is packed and ready for the courier.",
+      "Order CP-261201-0001 is ready to ship.",
+    ],
+    [
+      "SHIPPED",
+      "Order shipped",
+      "Your order is on the way.",
+      "Order CP-261201-0001 has shipped.",
+    ],
+    [
+      "DELIVERED",
+      "Order delivered",
+      "Your order has arrived.",
+      "Order CP-261201-0001 has been delivered.",
+    ],
+    [
+      "REFUNDED",
+      "Order refunded",
+      "Your payment has been refunded.",
+      "Your payment for order CP-261201-0001 has been refunded.",
+    ],
+  ] as const)(
+    "stops polling immediately when revisiting a %s order and links to tracking (AC-2, AC-7)",
+    async (orderStatus, heading, description, announcement) => {
+      vi.useFakeTimers();
+      try {
+        const fetchMock = vi.fn();
+        vi.stubGlobal("fetch", fetchMock);
+        render(
+          <OrderCompleteClient
+            initialOrder={makeOrderStatus({
+              orderStatus,
+              paymentStatus: orderStatus === "REFUNDED" ? "REFUNDED" : "PAID",
+              refundStatus: orderStatus === "REFUNDED" ? "SUCCEEDED" : null,
+            })}
+          />,
+        );
+
+        expect(
+          screen.getByRole("heading", { name: heading }),
+        ).toBeInTheDocument();
+        expect(screen.getAllByText(description).length).toBeGreaterThan(0);
+        expect(screen.getByRole("status")).toHaveTextContent(announcement);
+        expect(
+          screen.getByRole("link", { name: /Track your order/ }),
+        ).toHaveAttribute("href", "/orders/CP-261201-0001");
+        if (orderStatus === "REFUNDED") {
+          expect(
+            screen.queryByText("Estimated delivery"),
+          ).not.toBeInTheDocument();
+        } else {
+          expect(screen.getByText("Estimated delivery")).toBeInTheDocument();
+        }
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });

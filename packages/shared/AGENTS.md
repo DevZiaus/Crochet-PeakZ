@@ -47,6 +47,7 @@ Root scripts (`npm run dev`, `npm run build`, `npm run typecheck`, `npm run lint
 | `src/contact/index.ts`    | Contact form Zod schema, topic keys and labels, anti spam limits, and `DEFAULT_CONTACT_EMAIL`  |
 | `src/cart/`               | Cart constants, Zod schemas, DTOs, and integer minor unit pricing helpers                      |
 | `src/checkout/`           | Checkout constants, countries, Zod schemas, DTOs, and minor unit pricing helpers               |
+| `src/orders/`             | Order tracking DTOs, Zod schemas, status and cancel labels, and stepper helpers                |
 | `src/constants/index.ts`  | Shared constants (`CURRENCIES`, `ORDER_STATUSES`, `PRODUCT_TYPES`) and display metadata        |
 | `tsconfig.json`           | Base config: typecheck only (`noEmit`)                                                         |
 | `tsconfig.build.json`     | Emits `src` to `dist/`, excluding tests                                                        |
@@ -62,6 +63,7 @@ Root scripts (`npm run dev`, `npm run build`, `npm run typecheck`, `npm run lint
 - **Contact contracts**: the contact submission schema, topic constants, limits, and `DEFAULT_CONTACT_EMAIL` live in `src/contact/index.ts` and are exported from the barrel for both workspaces.
 - **Cart contracts**: cart constants, Zod schemas, DTOs, and integer minor unit pricing helpers live in `src/cart/` and are exported from the barrel; no cart storage holds prices or currencies.
 - **Checkout contracts**: checkout constants, supported countries, Zod schemas, DTOs, and integer minor unit pricing helpers live in `src/checkout/` and are exported from the barrel for both workspaces.
+- **Order contracts**: order tracking DTOs, Zod schemas, status and cancel reason labels, and the six stage stepper helper live in `src/orders/` and are exported from the barrel for both workspaces.
 - **Rebuild after changing source** when running a consumer that uses the compiled output (`npm run build:shared` at the repo root). The root dev script watches and rebuilds automatically.
 
 ## Related specs
@@ -71,5 +73,6 @@ Root scripts (`npm run dev`, `npm run build`, `npm run typecheck`, `npm run lint
 - [0006 Product catalog storefront](../../docs/specs/0006-product-catalog-storefront/index.md)
 - [0008 Shopping cart](../../docs/specs/0008-shopping-cart/index.md)
 - [0009 Checkout and Stripe payment](../../docs/specs/0009-checkout-stripe-payment/index.md)
+- [0010 Order confirmation and tracking](../../docs/specs/0010-order-confirmation-and-tracking/index.md)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._

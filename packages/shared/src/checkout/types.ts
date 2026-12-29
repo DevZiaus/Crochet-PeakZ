@@ -2,10 +2,12 @@ import type {
   CurrencyCode,
   OrderCancelReason,
   OrderStatus,
+  PaymentGateway,
   PaymentRefundStatus,
   PaymentStatus,
 } from "../types/index.js";
 import type { CartAdjustmentDto, CartLineDto } from "../cart/types.js";
+import type { OrderLineItemDto } from "../orders/types.js";
 
 /** Runtime payment capability mode reported by the API and resolved by the web app. */
 export type PaymentMode = "stripe" | "fake" | "disabled";
@@ -83,13 +85,7 @@ export interface CheckoutOrderCreateResponseDto {
 }
 
 /** One line item snapshot returned on order status and completion views. */
-export interface CheckoutOrderItemDto {
-  productTitle: string;
-  variantDescription: string | null;
-  quantity: number;
-  unitPrice: number;
-  totalPrice: number;
-}
+export type CheckoutOrderItemDto = OrderLineItemDto;
 
 /** Most recent payment failure details surfaced on `/checkout/complete`. */
 export interface CheckoutOrderFailureDto {
@@ -102,15 +98,24 @@ export interface CheckoutOrderStatusDto {
   orderNumber: string;
   orderStatus: OrderStatus;
   paymentStatus: PaymentStatus;
+  paymentGateway: PaymentGateway;
   currency: CurrencyCode;
   subtotal: number;
   shipping: number;
+  discount: number;
   total: number;
-  items: CheckoutOrderItemDto[];
+  shippingAddress: OrderAddress | null;
+  notes: string | null;
+  digitalOnly: boolean;
+  items: OrderLineItemDto[];
   lastPaymentFailure: CheckoutOrderFailureDto | null;
   cancelReason: OrderCancelReason | null;
   refundStatus: PaymentRefundStatus | null;
   createdAt: string;
+  paidAt: string | null;
+  cancelledAt: string | null;
+  estimatedDeliveryMin: string | null;
+  estimatedDeliveryMax: string | null;
 }
 
 /** Envelope returned by `GET /api/checkout`. */

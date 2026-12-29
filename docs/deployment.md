@@ -7,7 +7,7 @@ reference self-hosted deployment.
 
 ```
 Browser ──► reverse proxy (optional) ──► web (Next.js, :3000)
-                   │                         └──► /api/auth/*, /api/cart*, /api/checkout* ──► api (Express, :4000)
+                   │                         └──► /api/auth/*, /api/cart*, /api/checkout*, /api/orders* ──► api (Express, :4000)
                    └──► /api/webhooks/* & other /api/* ─────────────────────────────────────► api (Express, :4000)
 
 api ──► PostgreSQL
@@ -120,8 +120,8 @@ docker compose --profile proxy up -d --build
 ```
 
 The optional Caddy service in `docker-compose.yml` terminates TLS, sends
-`/api/auth/*`, `/api/cart`, `/api/cart/*`, `/api/checkout`, and `/api/checkout/*`
-(16 KB body cap for cart and checkout) to the web server so the Next.js proxy can
+`/api/auth/*`, `/api/cart`, `/api/cart/*`, `/api/checkout`, `/api/checkout/*`, `/api/orders`, and `/api/orders/*`
+(16 KB body cap for cart, checkout, and orders) to the web server so the Next.js proxy can
 add the shared secret and relay session cookies, sends `/api/webhooks/*` (1 MB,
 raw body untouched) and other `/api/*` requests directly to the API, and sends
 everything else to the web server. `deploy/Caddyfile` is the configuration. For
@@ -197,7 +197,8 @@ Cloudflare edge IP bucket:
    - Set `TRUSTED_PROXY_HOPS=2` on Vercel so `readClientIp` skips Vercel's outer
      proxy hop and selects the visitor IP appended by Cloudflare.
    - Set the same `PROXY_SHARED_SECRET` on both Vercel and Render/Heroku.
-     Next.js proxy handlers (`/api/auth/*`, `/api/cart`, `/api/cart/*`, and
+     Next.js proxy handlers (`/api/auth/*`, `/api/cart`, `/api/cart/*`,
+     `/api/checkout`, `/api/checkout/*`, `/api/orders`, `/api/orders/*`, and
      `/api/contact`) stamp the resolved visitor IP in `x-proxy-client-ip`
      alongside `x-proxy-secret`, so intermediate hops between Vercel and
      Render/Heroku do not distort rate limit keys.
@@ -251,7 +252,8 @@ the standalone artifact, copy `apps/web/.next/static` and `apps/web/public` into
 
 Run the web and API as separate processes behind Nginx, Caddy, or another
 reverse proxy. The proxy should send `/api/auth/*`, `/api/cart`, `/api/cart/*`,
-`/api/checkout`, and `/api/checkout/*` (16 KB body cap) to port 3000,
+`/api/checkout`, `/api/checkout/*`, `/api/orders`, and `/api/orders/*` (16 KB
+body cap) to port 3000,
 `/api/webhooks/*` (1 MB, raw body untouched) and other `/api/*` requests to port
 4000, and everything else to port 3000.
 
@@ -369,9 +371,10 @@ Read by the Next.js server on each auth request, never sent to the browser.
 | `TRUSTED_PROXY_HOPS`  | Optional integer hop depth in `X-Forwarded-For` (default `1`; set `2` behind Cloudflare + Vercel/origin proxy) |
 
 `NEXT_PUBLIC_API_URL` is only for browser calls to non-auth, non-cart,
-non-checkout endpoints. The auth, shopping cart, and checkout flows always talk
-to the web origin (`/api/auth/*`, `/api/cart*`, and `/api/checkout*`), and the
-web server forwards them to `API_INTERNAL_URL` with the shared secret.
+non-checkout, non-order endpoints. The auth, shopping cart, checkout, and order
+tracking flows always talk to the web origin (`/api/auth/*`, `/api/cart*`,
+`/api/checkout*`, and `/api/orders*`), and the web server forwards them to
+`API_INTERNAL_URL` with the shared secret.
 
 ### Stripe checkout and payments (API and web)
 

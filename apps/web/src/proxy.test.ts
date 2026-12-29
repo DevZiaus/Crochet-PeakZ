@@ -456,6 +456,20 @@ describe("noindex header", () => {
     });
   });
 
+  it.each(["/track-order", "/orders/CP-261227-0001"])(
+    "marks signed in %s as noindex and redirects signed out visitors to login",
+    async (path) => {
+      const signedIn = await proxy(request(path, "cp_access=customer-token"));
+      expect(signedIn.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+
+      const signedOut = await proxy(request(path));
+      expect(signedOut.status).toBe(307);
+      expect(redirectTarget(signedOut)).toBe(
+        `/login?next=${encodeURIComponent(path)}`,
+      );
+    },
+  );
+
   it("does not mark a storefront page", async () => {
     const response = await proxy(request("/shop"));
 

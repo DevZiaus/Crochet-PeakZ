@@ -75,6 +75,9 @@ npm run db:studio --workspace=@crochet-peakz/api
 | `src/infrastructure/database/checkout.repository.ts` | Row locked checkout repository and stock reservation or release                                             |
 | `src/infrastructure/payments/`                       | Stripe and disabled gateways, expiry sweep, and checkout logger                                             |
 | `src/presentation/checkout/`                         | `/api/checkout`, raw body `/api/webhooks/stripe`, and test support routes                                   |
+| `src/domain/orders/`                                 | Delivery window, order number normalization, tracking URL check, and stepper rules                          |
+| `src/application/orders/`                            | Recent orders, order detail, DTO mappers, and read reconciliation for pending orders                        |
+| `src/presentation/orders/`                           | `/api/orders` and `/api/orders/:orderNumber` routes with authz, rate limits, and `no-store`                 |
 | `src/test-support/fake-stripe-gateway.ts`            | In process Stripe gateway for integration and end to end tests                                              |
 | `src/config/env.ts`                                  | Environment parsing and validation (runtime, auth, OAuth, email, Cloudflare R2, Stripe, and proxy settings) |
 | `src/infrastructure/database/prisma.ts`              | Prisma client + `@prisma/adapter-pg` factory, health check, disconnect helper                               |
@@ -101,6 +104,7 @@ npm run db:studio --workspace=@crochet-peakz/api
 - **Public contact boundary**: `POST /api/contact` is a public JSON route (20 KB max body, same origin check, honeypot/fill time/link limits, and a bounded in memory per IP rate limit keyed via `getClientIp` using `x-proxy-client-ip` when `x-proxy-secret` matches or the configured `TRUST_PROXY` hop from `X-Forwarded-For`).
 - **Cart boundary**: all cart routes mount under `/api/cart` behind `createProxyGuard` with a 16 KB JSON body cap (401 without a valid `x-proxy-secret`). `POST /api/cart/quote` is public (60/min per IP); `GET /api/cart` (120/min per user) and all account writes (120/min shared per user, plus `WEB_APP_URL` origin check) require a valid session and lock the user's cart row inside one transaction.
 - **Checkout boundary**: `/api/checkout` routes mount behind `createProxyGuard` and `createRequireAuth` with a 16 KB JSON cap; writes check the `WEB_APP_URL` origin, and every route uses per user rate limits. The webhook mounts at `/api/webhooks/stripe` before `express.json()` so signature checks read the raw body. Stripe calls never run inside a database transaction, stock locks take sorted `variantId` order, and client secrets are never stored or logged. `resolveApiPaymentMode` returns `fake` for `STRIPE_TRANSPORT=fake`, `stripe` when Stripe secrets are set, and `disabled` otherwise.
+- **Orders boundary**: `/api/orders` and `/api/orders/:orderNumber` mount behind `createProxyGuard` and `createRequireAuth` with 60 requests per minute per IP and per user, and send `Cache-Control: no-store` on every response including errors. `GET /api/orders` returns only the caller's latest 10 orders (excluding `cancelReason = 'REPLACED'`). `GET /api/orders/:orderNumber` lets a `CUSTOMER` see only their own orders (`404 ORDER_NOT_FOUND` otherwise), lets an `ADMIN` open any order (`isOwner` is false for other customers), and runs read reconciliation for `PENDING_PAYMENT` or pending late refund orders. `OrderStatusEvent` rows are appended inside the same transaction as every `orderStatus` write.
 - **Route mounting**: all routers mount under `/api` (e.g. `app.use("/api", createHealthRouter(...))`).
 - **Health probes**: keep `/api/health` dependency-free (liveness) and back `/api/health/ready` with a real dependency check.
 - **Module system**: ESM (`"type": "module"`, `module: NodeNext`, `moduleResolution: NodeNext`). `tsx` runs TypeScript in dev; `tsc -p tsconfig.build.json` emits `dist/index.js` for production.
@@ -132,5 +136,6 @@ npm run db:studio --workspace=@crochet-peakz/api
 - [0006 Product catalog storefront](../../docs/specs/0006-product-catalog-storefront/index.md)
 - [0008 Shopping cart](../../docs/specs/0008-shopping-cart/index.md)
 - [0009 Checkout and Stripe payment](../../docs/specs/0009-checkout-stripe-payment/index.md)
+- [0010 Order confirmation and tracking](../../docs/specs/0010-order-confirmation-and-tracking/index.md)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._

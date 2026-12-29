@@ -50,6 +50,9 @@ npm run test --workspace=@crochet-peakz/web
 | `src/app/api/cart/[[...path]]/route.ts`     | Same origin cart proxy: 16 KB body cap, path allow list, and 401 refresh on account routes                                                   |
 | `src/app/api/contact/route.ts`              | Same origin contact proxy: 20 KB body cap, trusted hop client IP forwarding, and API relay                                                   |
 | `src/app/api/checkout/[[...path]]/route.ts` | Same origin checkout proxy: 16 KB body cap, path allow list, 15 second timeout, and one time 401 refresh                                     |
+| `src/app/api/orders/[[...path]]/route.ts`   | Same origin orders proxy: GET only, single safe segment, 15 second timeout, and one time 401 refresh                                         |
+| `src/components/orders/`                    | Track order lookup, order detail, stepper, status log, shipment card, status badge, copyable value, and receipt                              |
+| `src/lib/orders/`                           | Orders API client, server read, and display helpers (dates, status, stepper projection, safe tracking URL)                                   |
 | `src/app/admin/`                            | Admin layout with the server side role guard                                                                                                 |
 | `src/components/auth/session-provider.tsx`  | Shared client `SessionProvider` over `/api/auth/me` for `AuthMenu` and `CartProvider`                                                        |
 | `src/components/auth/`                      | Auth forms, OAuth buttons, password input, header menu, and route guards                                                                     |
@@ -86,6 +89,7 @@ npm run test --workspace=@crochet-peakz/web
 - **Contact calls**: browser submissions target `POST /api/contact` (served directly by Express behind the one origin reverse proxy, or relayed by `src/app/api/contact/route.ts` with a 20 KB byte cap, `TRUSTED_PROXY_HOPS`-aware `X-Forwarded-For` resolution, and optional `x-proxy-client-ip` when `PROXY_SHARED_SECRET` is set).
 - **Cart calls and state**: browser cart requests go through `/api/cart/[[...path]]` (16 KB cap, one time refresh on 401 except `/quote`). Visitors persist only `productId`, `variantId`, `quantity`, and `addedAt` in Zustand (`cp_cart`, `skipHydration: true`, 30 day expiry); signed in customers use server carts synced across tabs via `BroadcastChannel("cp_cart")` and `visibilitychange`, driven by shared `SessionProvider`.
 - **Checkout calls and state**: browser checkout requests go through `/api/checkout/[[...path]]` (16 KB cap, path allow list, 15 second timeout, one time refresh on 401, and `POST test-events` only when `STRIPE_TRANSPORT=fake`). `/checkout` and `/checkout/complete` require any signed in role in `src/proxy.ts`, are `noindex`, and strip Stripe return parameters from the URL. The API decides the payment mode; the Payment Element mounts only for `stripe` and a positive total, and the publishable key is read at runtime.
+- **Order tracking calls and pages**: browser order requests go through `/api/orders/[[...path]]` (GET only, 15 second timeout, one time refresh on 401, single safe segment). `/track-order` and `/orders/<orderNumber>` require any signed in role in `src/proxy.ts`, are `noindex`, and render the six stage stepper, `Status updates` log, shipment card, and status banners from shared labels in `@crochet-peakz/shared`. Order amounts always show in `Order.currency`, and external tracking links render only for validated `https://` URLs with `target="_blank" rel="noopener noreferrer"`.
 - **Currency**: the `(storefront)` layout reads `cp_currency` once through `src/lib/currency/server.ts` (`getActiveCurrency()`, BDT default, USD when set) and passes it to `CurrencyProvider`; `setCurrency` in `src/lib/currency/actions.ts` is the only writer, and client components read `useCurrency()`.
 - **Auth screens**: the six screens live under `(auth)`, follow `design.md`, and set `robots: { index: false }`; the proxy adds an `X-Robots-Tag` header.
 - **Route protection**: `src/proxy.ts` sends signed out visitors to `/login?next=<path>`, and the admin layout checks the role on the server before rendering.
@@ -108,6 +112,7 @@ Declined for shopping cart (spec 0008): Zustand (`mindrally/skills@zustand-state
 - [0007 Currency switcher](../../docs/specs/0007-currency-switcher/index.md)
 - [0008 Shopping cart](../../docs/specs/0008-shopping-cart/index.md)
 - [0009 Checkout and Stripe payment](../../docs/specs/0009-checkout-stripe-payment/index.md)
+- [0010 Order confirmation and tracking](../../docs/specs/0010-order-confirmation-and-tracking/index.md)
 
 _Drafted by /audit from the repo, worth a quick human pass. Edit freely: once a line stops matching this draft, later runs treat it as curated and will flag rather than overwrite it._
 
