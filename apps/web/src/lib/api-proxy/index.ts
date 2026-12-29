@@ -116,7 +116,7 @@ export async function proxyApiRequest(
           statusCode: 405,
         },
       },
-      { status: 405 },
+      { status: 405, headers: { "cache-control": "no-store" } },
     );
   }
 
@@ -128,7 +128,7 @@ export async function proxyApiRequest(
           statusCode: 404,
         },
       },
-      { status: 404 },
+      { status: 404, headers: { "cache-control": "no-store" } },
     );
   }
 
@@ -145,7 +145,7 @@ export async function proxyApiRequest(
             statusCode: 403,
           },
         },
-        { status: 403 },
+        { status: 403, headers: { "cache-control": "no-store" } },
       );
     }
   }
@@ -161,7 +161,7 @@ export async function proxyApiRequest(
             statusCode: 413,
           },
         },
-        { status: 413 },
+        { status: 413, headers: { "cache-control": "no-store" } },
       );
     }
     body = read.body;

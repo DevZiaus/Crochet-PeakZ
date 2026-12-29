@@ -27,6 +27,7 @@ import { createCartRouter } from "./presentation/cart/cart.routes.js";
 import { createCatalogRouter } from "./presentation/catalog/catalog.routes.js";
 import { createContactRouter } from "./presentation/contact/contact.routes.js";
 import { createCheckoutRouter } from "./presentation/checkout/checkout.routes.js";
+import { createOrdersRouter } from "./presentation/orders/orders.routes.js";
 import { createStripeWebhookRouter } from "./presentation/checkout/stripe-webhook.routes.js";
 import { createStripeTestSupportRouter } from "./presentation/checkout/test-support.routes.js";
 import { PrismaCartRepository } from "./infrastructure/database/cart.repository.js";
@@ -165,7 +166,10 @@ async function main(): Promise<void> {
     checkoutRouters: CheckoutRouters;
     expirySweep: OrderExpirySweepHandle;
   } {
-    const checkoutRepo = new PrismaCheckoutRepository(database.client);
+    const checkoutRepo = new PrismaCheckoutRepository(
+      database.client,
+      consoleCheckoutLogger,
+    );
     const imageUrls = new R2ImageUrlResolver(env.r2PublicBaseUrl);
     const tokens = new JwtTokenService({
       jwtSecret: env.jwtSecret,
@@ -202,6 +206,14 @@ async function main(): Promise<void> {
       trustedProxyHops,
     });
 
+    const ordersRouter = createOrdersRouter({
+      checkout: checkoutDeps,
+      tokens,
+      proxySharedSecret: env.proxySharedSecret,
+      webAppUrl: env.webAppUrl,
+      trustedProxyHops,
+    });
+
     const stripeWebhookRouter = createStripeWebhookRouter(checkoutDeps);
 
     const stripeTestSupportRouter = fakeGateway
@@ -220,6 +232,7 @@ async function main(): Promise<void> {
     return {
       checkoutRouters: {
         checkoutRouter,
+        ordersRouter,
         stripeWebhookRouter,
         stripeTestSupportRouter,
       },

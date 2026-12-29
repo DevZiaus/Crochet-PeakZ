@@ -116,6 +116,7 @@ function makeOrder(overrides: Partial<OrderRecord> = {}): OrderRecord {
     totalAmount: 1970,
     orderStatus: "PENDING_PAYMENT",
     paymentStatus: "UNPAID",
+    paymentGateway: "STRIPE",
     transactionId: null,
     shippingAddress: {
       ...VALID_INPUT.shippingAddress,
@@ -125,12 +126,18 @@ function makeOrder(overrides: Partial<OrderRecord> = {}): OrderRecord {
       ...VALID_INPUT.shippingAddress,
       countryName: "Bangladesh",
     },
+    digitalOnly: false,
     notes: null,
     expiresAt: new Date(BASE_TIME.getTime() + 30 * 60 * 1000),
     checkoutFingerprint: fingerprint,
     paidAt: null,
+    estimatedDeliveryMin: null,
+    estimatedDeliveryMax: null,
     cancelledAt: null,
     cancelReason: null,
+    courierName: null,
+    trackingNumber: null,
+    trackingUrl: null,
     createdAt: BASE_TIME,
     updatedAt: BASE_TIME,
     items: [
@@ -139,14 +146,18 @@ function makeOrder(overrides: Partial<OrderRecord> = {}): OrderRecord {
         productId: "prod-1",
         variantId: "var-1",
         productTitle: "Sunflower Amigurumi Bear",
+        productSlug: "sunflower-amigurumi-bear",
         variantDescription: "Default",
+        imageKey: null,
         unitPrice: 1800,
         quantity: 1,
         totalPrice: 1800,
         isDigital: false,
+        product: null,
       },
     ],
     payments: [],
+    statusEvents: [],
     ...overrides,
   };
 }
@@ -223,7 +234,11 @@ function makeDeps(overrides: StubCheckoutOverrides = {}): {
     findPendingOrderByUserId: () =>
       Promise.resolve(overrides.activePendingOrder ?? null),
     findOrderByNumber: () => Promise.resolve(null),
+    findOrderByNumberWithoutEvents: () => Promise.resolve(null),
     findOrderById: () => Promise.resolve(overrides.activePendingOrder ?? null),
+    findOrderByIdWithEvents: () =>
+      Promise.resolve(overrides.activePendingOrder ?? null),
+    listRecentOrdersByUser: () => Promise.resolve([]),
     findOrderByProviderReferenceOrId: () => Promise.resolve(null),
     findOrderByRefundIdOrProviderReference: () => Promise.resolve(null),
     withLockedCustomerCart: async (_userId, _now, fn) =>

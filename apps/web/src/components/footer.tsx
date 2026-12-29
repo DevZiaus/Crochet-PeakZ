@@ -54,6 +54,14 @@ function YoutubeIcon({ className }: { className?: string }) {
   );
 }
 
+/** One footer navigation link. */
+interface FooterLink {
+  label: string;
+  href: string;
+  /** Set to false for protected routes that redirect signed out visitors. */
+  prefetch?: boolean;
+}
+
 const footerLinks = {
   shop: [
     { label: "All Products", href: "/shop" },
@@ -67,6 +75,10 @@ const footerLinks = {
     { label: "Contact", href: "/contact" },
   ],
   help: [
+    // This protected route redirects signed out visitors to login. Prefetching
+    // it would cache that redirect in the router and send a just signed in
+    // customer back to the login page instead of their orders.
+    { label: "Track Order", href: "/track-order", prefetch: false },
     { label: "Shipping Info", href: "/shipping" },
     { label: "Returns & Exchanges", href: "/returns" },
     { label: "FAQ", href: "/faq" },
@@ -77,7 +89,7 @@ const footerLinks = {
     { label: "Cookie Policy", href: "/cookies" },
     { label: "Data Deletion", href: "/data-deletion" },
   ],
-};
+} satisfies Record<string, FooterLink[]>;
 
 const socialLinks = [
   {
@@ -203,6 +215,7 @@ function Footer() {
                   <li key={link.label}>
                     <Link
                       href={link.href}
+                      prefetch={link.prefetch}
                       className="flex min-h-11 items-center text-sm text-muted-foreground transition-colors duration-200 hover:text-foreground motion-reduce:transition-none"
                     >
                       {link.label}

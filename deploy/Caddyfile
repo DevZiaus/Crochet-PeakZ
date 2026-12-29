@@ -74,6 +74,22 @@
 		reverse_proxy web:3000
 	}
 
+	# Order tracking calls also go through the Next.js proxy so it can attach
+	# the shared secret, relay cookies, and refresh an expired access token.
+	handle /api/orders {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy web:3000
+	}
+
+	handle /api/orders/* {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy web:3000
+	}
+
 	# Inbound payment webhooks must reach the API directly with the raw body
 	# untouched for HMAC signature verification (never routed through Next.js).
 	handle /api/webhooks/* {

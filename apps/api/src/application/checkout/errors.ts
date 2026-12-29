@@ -167,3 +167,12 @@ export function orderNotFoundError(): CheckoutApplicationError {
     "Order not found.",
   );
 }
+
+/** Factory for 400 when an order number fails format validation. */
+export function invalidOrderNumberError(): CheckoutApplicationError {
+  return new CheckoutApplicationError(
+    400,
+    "INVALID_ORDER_NUMBER",
+    "Order number format is invalid.",
+  );
+}

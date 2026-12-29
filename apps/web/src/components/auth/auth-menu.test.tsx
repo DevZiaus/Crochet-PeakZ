@@ -208,6 +208,23 @@ describe("AuthMenu", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("offers the tracking page to a signed in customer", async () => {
+    const user = userEvent.setup();
+    mockedUseSession.mockReturnValue(session({ user: customer }));
+
+    render(<AuthMenu />);
+    await user.click(
+      screen.getByRole("button", {
+        name: "AL · Account menu for Ada Lovelace",
+      }),
+    );
+
+    const trackLink = await screen.findByRole("menuitem", {
+      name: "Track Order",
+    });
+    expect(trackLink).toHaveAttribute("href", "/track-order");
+  });
+
   it("offers the admin area to an admin", async () => {
     const user = userEvent.setup();
     mockedUseSession.mockReturnValue(session({ user: admin }));

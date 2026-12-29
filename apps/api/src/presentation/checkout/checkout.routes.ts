@@ -109,6 +109,11 @@ export function createCheckoutRouter(options: CheckoutRouterOptions): Router {
     proxySharedSecret: options.proxySharedSecret,
   };
 
+  router.use((_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+
   router.use(
     createProxyGuard({
       sharedSecret: options.proxySharedSecret,
